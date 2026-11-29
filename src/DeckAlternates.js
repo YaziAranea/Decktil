@@ -8,17 +8,26 @@ var digits = "1234567890"
 var englishTop = "qwertyuiop"
 var russianTop = "йцукенгшщз"
 
-// Keep related letters under their base letter. Prefer a few useful families
-// of punctuation over an unrelated secondary symbol on every letter.
+// Each letter has a stationary hold choice. Adjacent keys carry matching
+// brackets, comparisons and quotation marks for typing with two thumbs.
 var preferred = {
     ".": "?!…:;",
-    "е": "ё", "ь": "ъ", "р": "₽$€£",
-    "ж": ":;", "э": "'\"’", "б": "«“‘", "ю": "»”’",
-    "м": "—–-_", "и": "/\\|", "х": "×*+=",
-    "a": "á", "c": "ç", "d": "ď", "e": "éè", "g": "ğ", "i": "í",
-    "n": "ñ", "o": "ö", "s": "ß", "u": "ü", "z": "ž",
-    "k": "“‘«", "l": "”’»'\"", "m": "—–-_", "v": "/\\|", "x": "×*+="
+    "й": "`~", "ц": "@", "у": "#№", "к": "$€£¥", "е": "ё",
+    "н": "^↑↓", "г": "_-", "ш": "[{(", "щ": "]})", "з": "=≠≈", "х": "×*+=",
+    "ф": "&§", "ы": "%‰", "в": "\\|", "а": "*×", "п": "+±", "р": "₽$€£",
+    "о": "°", "л": "<≤←", "д": ">≥→", "ж": ":;", "э": "'\"’",
+    "я": "!¡", "ч": "?¿", "с": "©®", "м": "—–-_", "и": "/\\|",
+    "т": "•·✓™", "ь": "ъ", "б": "«“‘", "ю": "»”’",
+
+    "q": "`~", "w": "@&", "e": "éè", "u": "ü", "i": "í", "o": "ö", "p": "%‰¶",
+    "a": "á", "s": "ß", "d": "ď", "f": "#№§", "g": "ğ",
+    "h": "[{<≤←", "j": "]}>≥→", "k": "“‘«", "l": "”’»'\"",
+    "z": "ž", "x": "×*+=", "c": "ç", "v": "/\\|", "b": "•·✓", "n": "ñ", "m": "—–-_"
 }
+
+// Keep the installed layout's diacritics first (including those on r, t and
+// y). These marks are also available when Qt supplies no native variants.
+var extra = { "r": "®", "t": "™", "y": "¥", "c": "©", "d": "°", "x": "±≠≈" }
 
 function digitKeys(digit, russian) {
     const index = digits.indexOf(digit)
@@ -40,7 +49,7 @@ function keys(text, original, showNumberRow) {
         result.push("ё")
     if (digit && !showNumberRow)
         result.push(...digitKeys(digit, russianIndex >= 0))
-    for (const collection of [preferred[text] || "", original || []]) {
+    for (const collection of [preferred[text] || "", original || [], extra[text] || ""]) {
         for (const symbol of collection) {
             if (symbol && symbol !== digit && !result.includes(symbol))
                 result.push(symbol)

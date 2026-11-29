@@ -1,5 +1,6 @@
 import QtQuick
 import QtTest
+import QtQuick.VirtualKeyboard.Components as VK
 import "../src"
 import "../src/DeckAlternates.js" as Alternates
 
@@ -15,6 +16,18 @@ Item {
         height: 46
         property var effectiveAlternativeKeys: ["?", "!", "…"]
         property bool uppercased: false
+    }
+    VK.BaseKey {
+        id: letter
+        width: 58
+        height: 46
+        weight: 1
+        showPreview: false
+        smallTextVisible: false
+        uppercased: false
+        property var nativeKeys: []
+        property bool numberRow: true
+        alternativeKeys: Alternates.keys(text, nativeKeys, numberRow)
     }
     DeckHold {
         id: right
@@ -55,7 +68,61 @@ Item {
             const options = Alternates.keys("e", "êe3ëèé", true)
             compare(options, ["e", "é", "è", "ê", "ë"])
             compare(Alternates.hint("e", options, true), "É")
-            compare(Alternates.keys("w", "w2", true), [])
+            for (const symbol of ["r", "t", "y"])
+                verify(Alternates.hint(symbol, Alternates.keys(symbol, [], true), false).length > 0)
+        }
+        function test_every_letter_has_a_stationary_choice() {
+            // Plasma's Russian page has 31 letter keys. Ё and ъ are under е and ь.
+            const rows = ["йцукенгшщзх", "фывапролджэ", "ячсмитьбю",
+                          "qwertyuiop", "asdfghjkl", "zxcvbnm"]
+            const native = { "е": "её", "ь": "ьъ", e: "êe3ëèé", r: "ŕr4ř",
+                             t: "ţt5ŧť", y: "ÿy6ýŷ", l: "ĺŀłļľl" }
+            // Already-visible hints in the previous release, including Qt's own variants.
+            const previous = { "е": "ё", "ь": "ъ", "р": "₽", "ж": ":", "э": "'",
+                               "б": "«", "ю": "»", "м": "—", "и": "/", "х": "×",
+                               a: "á", c: "ç", d: "ď", e: "é", g: "ğ", i: "í",
+                               k: "“", l: "”", m: "—", n: "ñ", o: "ö", r: "ŕ",
+                               s: "ß", t: "ţ", u: "ü", v: "/", x: "×", y: "ÿ", z: "ž" }
+            for (const shown of [true, false]) {
+                letter.numberRow = shown
+                for (const row of rows) {
+                    for (const symbol of row) {
+                        letter.text = symbol
+                        letter.nativeKeys = native[symbol] || []
+                        const options = letter.effectiveAlternativeKeys
+                        const description = symbol + " (number row " + shown + ")"
+                        verify(options.length > 0, description)
+                        compare(new Set(options).size, options.length, description)
+                        verify(!options.includes(symbol), description)
+                        for (const variant of letter.nativeKeys) {
+                            if (variant !== symbol && !(shown && /[0-9]/.test(variant)))
+                                verify(options.includes(variant), description + ": " + variant)
+                        }
+                        const hint = Alternates.hint(symbol, letter.alternativeKeys, false)
+                        verify(hint.trim().length > 0, description)
+                        compare(Alternates.hint(symbol, letter.alternativeKeys, true), hint.toUpperCase(), description)
+                        compare(options[letter.effectiveAlternativeKeysHighlightIndex], hint, description)
+                        if (shown && previous[symbol])
+                            compare(hint, previous[symbol], description)
+                    }
+                }
+            }
+        }
+        function test_new_letter_holds_emit_the_printed_hint() {
+            letter.numberRow = true
+            for (const symbol of ["w", "ф"]) {
+                letter.text = symbol
+                letter.nativeKeys = symbol === "w" ? "w2" : []
+                const hint = Alternates.hint(symbol, letter.alternativeKeys, false)
+                verify(hint.length > 0)
+                right.begin(letter, Qt.point(570, 190))
+                tryVerify(() => right.opened)
+                right.release()
+                compare(choices.count, 1)
+                compare(choices.signalArguments[0][1], hint)
+                choices.clear()
+                compare(taps.count, 0)
+            }
         }
         function test_symbols_follow_the_digit_row_setting() {
             const digits = "1234567890"
