@@ -53,6 +53,25 @@ QtObject {
         return Qt.point(x, y)
     }
 
+    function stablePadPosition(side, rawX, rawY, previous) {
+        const point = padPosition(side, rawX, rawY)
+        if (!previous)
+            return point
+
+        // At Deck resolution a resting thumb can wander a few pixels.
+        // Keep that motion inside a circle and let a swipe catch up in one frame.
+        const radius = 3 * layout.width / 1280
+        const dx = point.x - previous.x
+        const dy = point.y - previous.y
+        const distance = Math.hypot(dx, dy)
+        if (distance <= radius)
+            return previous
+        if (distance >= 3 * radius)
+            return point
+        const gain = 1.5 * (distance - radius) / distance
+        return Qt.point(previous.x + dx * gain, previous.y + dy * gain)
+    }
+
     function keyLabel(key) {
         if (!key)
             return ""
@@ -116,6 +135,20 @@ QtObject {
     function cancelHolds() {
         leftHold.cancel()
         rightHold.cancel()
+    }
+
+    function resetPointers() {
+        contacts = 0
+        leftKey = null
+        rightKey = null
+    }
+
+    function resetController() {
+        resetPointers()
+        held = 0
+        stopErase()
+        cancelEmptyCheck()
+        cancelHolds()
     }
 
     function pressKey(key, bit, menu, position) {
@@ -301,37 +334,35 @@ QtObject {
     }
     property Connections editorFocus: Connections {
         target: InputContext
-        function onInputItemChanged() { selector.stopErase(); selector.cancelEmptyCheck(); selector.cancelHolds() }
-        function onLocaleChanged() { selector.stopErase(); selector.cancelEmptyCheck(); selector.cancelHolds() }
+        function onInputItemChanged() { selector.resetController() }
+        function onLocaleChanged() { selector.resetController() }
     }
     property Connections layoutVisibility: Connections {
         target: selector.layout
+        function onWidthChanged() { selector.resetPointers() }
+        function onHeightChanged() { selector.resetPointers() }
         function onVisibleChanged() {
-            if (!selector.layout.visible) {
-                selector.stopErase()
-                selector.cancelEmptyCheck()
-                selector.cancelHolds()
-            }
+            if (!selector.layout.visible)
+                selector.resetController()
         }
     }
 
     function updateFrame(lx, ly, rx, ry, touches, pressed, heldMask, leftForce, rightForce, serial) {
-        if (serial === 0) {
-            stopErase()
-            cancelEmptyCheck()
-            cancelHolds()
-        }
+        if (serial === 0)
+            resetController()
         if (!layout.visible || layout.width <= 0 || layout.height <= 0)
             return
         lastControllerFrame = Date.now()
+        // The gaming touchscreen sends negative serials and uses exact coordinates.
+        const continuing = serial > 0 ? contacts : 0
         contacts = Number(touches)
         held = Number(heldMask)
         leftPressure = Number(leftForce) / 31
         rightPressure = Number(rightForce) / 31
         if (contacts & 1)
-            leftPosition = padPosition(0, lx, ly)
+            leftPosition = stablePadPosition(0, lx, ly, (continuing & 1) ? leftPosition : null)
         if (contacts & 2)
-            rightPosition = padPosition(1, rx, ry)
+            rightPosition = stablePadPosition(1, rx, ry, (continuing & 2) ? rightPosition : null)
         const cancelMenu = (Number(pressed) & eraseButton) && (leftHold.opened || rightHold.opened)
         if (cancelMenu)
             cancelHolds()

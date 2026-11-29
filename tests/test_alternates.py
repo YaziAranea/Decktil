@@ -14,6 +14,9 @@ class ControllerGestures(unittest.TestCase):
     def test_controller_selection(self):
         self.run_case("tst_alternates.qml")
 
+    def test_trackpad_pointer_selection(self):
+        self.run_case("tst_pointers.qml")
+
     def test_erase_never_sends_history_navigation(self):
         self.run_case("tst_erase.qml", QT_IM_MODULE="qtvirtualkeyboard",
                       QT_VIRTUALKEYBOARD_DESKTOP_DISABLE="1")
