@@ -108,8 +108,8 @@ KeyboardLayout {
             result = keyboard.add_alternate_keys(layout)
             self.assertEqual(result.count("DeckKeyHint {"), 2)
             self.assertEqual(result.count("smallTextVisible: false"), 2)
-            self.assertIn('Alternates.keys(text, "её")', result)
-            self.assertIn('Alternates.keys(text, "!.?")', result)
+            self.assertIn('Alternates.keys(text, "её", deckLayout.deckAppearance.palette.showNumberRow)', result)
+            self.assertIn('Alternates.keys(text, "!.?", deckLayout.deckAppearance.palette.showNumberRow)', result)
             self.assertIn("id: referenceKey", result)
             self.assertIn("smallTextVisible: keyboard.isFunctionPopupListAvailable()", result)
 

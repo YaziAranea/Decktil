@@ -202,10 +202,10 @@ def add_alternate_keys(layout):
         block = re.sub(r"(?m)^[ \t]*(?:alternativeKeys|smallText|smallTextVisible):[^\n]*\n", "", block)
         additions = (
             "readonly property bool deckHasAlternates: true",
-            f"alternativeKeys: Alternates.keys(text, {value})",
+            f"alternativeKeys: Alternates.keys(text, {value}, deckLayout.deckAppearance.palette.showNumberRow)",
             "smallText: Alternates.hint(text, alternativeKeys, uppercased)",
             "smallTextVisible: false",
-            "DeckKeyHint { hintColor: deckLayout.deckAppearance.textColor }",
+            "DeckKeyHint { hintPalette: deckLayout.deckAppearance.palette }",
         )
         start, rest = block.split("\n", 1)
         return start + "\n" + "".join(indent + line + "\n" for line in additions) + rest
@@ -271,7 +271,8 @@ def generate_layouts(*, gaming=False):
             if source.name == "main.qml":
                 body = add_alternate_keys(body)
                 row = "DeckGameWordRow { host: decktilGamePanel }" if gaming else "DeckWordRow {}"
-                number_row = "DeckNumberRow { visible: deckLayout.deckAppearance.palette.showNumberRow }"
+                russian = "true" if language.name == "ru_RU" else "false"
+                number_row = f"DeckNumberRow {{ russian: {russian}; deckPalette: deckLayout.deckAppearance.palette }}"
                 body = re.sub(r"(?m)^([ \t]*)KeyboardRow \{", rf"\1{row}\n\1{number_row}\n\1KeyboardRow {{", body, count=1)
             write_layout(target, body)
 

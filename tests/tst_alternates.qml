@@ -45,14 +45,39 @@ Item {
             choices.clear()
             otherChoices.clear()
         }
-        function test_keys() {
-            compare(Alternates.keys(".", "!.?"), [".", "?", "!", "…"])
-            compare(Alternates.keys("е", "её"), ["е", "ё", "5"])
-            const options = Alternates.keys("e", "êe3ëèé")
-            compare(options.slice(0, 3), ["e", "3", "é"])
-            verify(options.includes("ê") && options.includes("ë"))
-            compare(Alternates.hint("е", Alternates.keys("е", []), true), "Ё")
-            compare(Alternates.keys(",", []), [])
+        function test_language_and_punctuation_families() {
+            compare(Alternates.keys(".", "!.?", true), [".", "?", "!", "…", ":", ";"])
+            compare(Alternates.keys("б", [], true), ["б", "«", "“", "‘"])
+            compare(Alternates.keys("ю", [], true), ["ю", "»", "”", "’"])
+            compare(Alternates.hint("е", Alternates.keys("е", "её", false), true), "Ё")
+            compare(Alternates.hint("ь", Alternates.keys("ь", "ьъ", true), true), "Ъ")
+            compare(Alternates.keys(",", [], true), [])
+            const options = Alternates.keys("e", "êe3ëèé", true)
+            compare(options, ["e", "é", "è", "ê", "ë"])
+            compare(Alternates.hint("e", options, true), "É")
+            compare(Alternates.keys("w", "w2", true), [])
+        }
+        function test_symbols_follow_the_digit_row_setting() {
+            const digits = "1234567890"
+            for (const row of ["qwertyuiop", "йцукенгшщз"]) {
+                const ru = row[0] === "й"
+                const shifted = ru ? '!"№;%:?*()' : "!@#$%^&*()"
+                for (let i = 0; i < row.length; ++i) {
+                    const key = row[i]
+                    const digit = digits[i]
+                    const native = key + digit
+                    const symbols = Alternates.digitKeys(digit, ru)
+                    compare(Alternates.hint(digit, symbols, false), shifted[i])
+                    const collapsed = Alternates.keys(key, native, false)
+                    compare(Alternates.hint(key, collapsed, false), key === "е" ? "ё" : digit)
+                    for (const symbol of symbols)
+                        verify(collapsed.includes(symbol))
+                    compare(new Set(collapsed).size, collapsed.length)
+                    verify(!Alternates.keys(key, native, true).includes(digit))
+                }
+            }
+            compare(Alternates.digitKeys("9", false), ["9", "(", "[", "{", "<"])
+            compare(Alternates.digitKeys("0", true), ["0", ")", "]", "}", ">"])
         }
         function test_shortTap() {
             right.begin(key, Qt.point(570, 190))

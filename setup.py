@@ -654,7 +654,9 @@ def runtime_changes(state):
 # The second bridge hash and the two field-return hashes identify the tested
 # pre-release build that preceded the final KWin script lifecycle fix.
 MANUAL_BASELINES = {
-    "DeckNumberRow.qml": {None},
+    "DeckNumberRow.qml": {None, "e70cac3a1fdc49edfcc6740d0e81006100ebccede89540d45c21f8dc1ac72724"},
+    "DeckAlternates.js": {None, "1fa3d4067c4c93d11255b25113fdc5c266c528233267e01653f00e3882a83ed2"},
+    "DeckKeyHint.qml": {None, "b4e707c3b95cb95bd654ca2a516accac1557efdf67edcd248c85523760dd56a5"},
     "bridge.py": {"0d8e428f0a274678b19f3380c41b5d6512823b09771e61adbd6fa8bef8be023f",
                   "ae15a10f82cb2bc43100fee0ceea2dc840225293b5a3a09fcfe25cb77baeaa76",
                   "929c810fc4d5d9783f1a84b601a78b79b51ff5ec39038608cee5021d0f696966",
@@ -671,7 +673,8 @@ MANUAL_BASELINES = {
     "keyboard.py": {"f71261e67e522ad08eb7f341cce7f832e6403f82afddcf3cca8aa768c0991087",
                     "341e0627c2b890fb601377aa102c5c1b3334ef12f3cf1f7d8b98a0029157a5d6",
                     "a64b79391cb01087bb28b4d61021a93626df0095e0f409552fadad59d1751eb6",
-                    "2ce8338d3cb04a6e2ed5f63d7b62dcfd09ab00d45e28d798e16cb3e59ad43436"},
+                    "2ce8338d3cb04a6e2ed5f63d7b62dcfd09ab00d45e28d798e16cb3e59ad43436",
+                    "0d35dfb80ff388fdedb76caa71e22de9236a92006e06b5dad10a1a242f4db6b5"},
     "DeckWordRow.qml": {"9e563f18f543511c7fa27a2b58adc853b0d95c6b4a6982bea074d7265feb6500"},
     "DeckPrediction.js": {"dc79570e198aab73dbc56549e7d8cb8bf1287cef4dfaa419d2eae7751e8516e7",
                           "53c5d3dba00cb4413a77d21042594454aadb2222662b2e636c1f2f3e9902532b"},
@@ -694,7 +697,8 @@ MANUAL_BASELINES = {
     "DeckGameWordRow.qml": {None, "c1f13df31c87907538b2b8ffdfa5bdc610aa72e9e30c956edad7cdedabcb311c"},
     "appearance.py": {"e487dd18081f238fd644bcd2aec0d68d708ffdf7d58643af8069731300b79646",
                       "7f97135379eeca20d06732f7f49d574a23e54aff5f9d4598949525ed1173b7cf"},
-    "DeckPalette.qml": {"10fb1f1fcbbf65e986888bf226ad474681b12a29c454767e024f1c3e95e1f44b"},
+    "DeckPalette.qml": {"10fb1f1fcbbf65e986888bf226ad474681b12a29c454767e024f1c3e95e1f44b",
+                        "79bae882d742bb90efac4316d984a986da6401bae29a4263308defd565eed652"},
     "DeckLearning.js": {"c69785f8f3991ead65cf531965773988d9b7cd03ab8d9d82efb61dc333290fa6"},
     "DeckPersonal.qml": {"f596ab5aa967de4df1c806c093c42f8455c3c913832f06bfa3023733cab718e5"},
 }

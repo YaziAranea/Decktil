@@ -1,33 +1,52 @@
 .pragma library
 
-// The first alternative is the hint and the stationary long-press choice.
-// Preserve additional native variants supplied by the installed Qt layouts.
+// The digit row follows Shift+1…0 on a Russian or US hardware keyboard.
+// Related symbols stay together, with opening and closing brackets opposite.
+var englishDigits = ["!", "@", "#№", "$€£₽", "%‰", "^~", "&", "*×÷", "([{<", ")]}>"]
+var russianDigits = ["!", "\"«»@", "№#", ";", "%‰", ":", "?&", "*×÷", "([{<", ")]}>"]
+var digits = "1234567890"
+var englishTop = "qwertyuiop"
+var russianTop = "йцукенгшщз"
+
+// Keep related letters under their base letter. Prefer a few useful families
+// of punctuation over an unrelated secondary symbol on every letter.
 var preferred = {
-    ".": "?!…",
-    "й": "1", "ц": "2", "у": "3", "к": "4", "е": "ё5",
-    "н": "6", "г": "7", "ш": "8", "щ": "9", "з": "0", "х": "(",
-    "ф": "@", "ы": "#", "в": "₽", "а": "%", "п": "&",
-    "р": "*", "о": "№", "л": "+", "д": "=", "ж": ":", "э": "»",
-    "я": "«", "ч": "?", "с": "!", "м": "—-", "и": "/", "т": "…",
-    "ь": "ъ", "б": ";", "ю": ")",
-    "q": "1", "w": "2", "e": "3éè", "r": "4", "t": "5", "y": "6",
-    "u": "7ü", "i": "8í", "o": "9ö", "p": "0",
-    "a": "á", "s": "ß", "d": "ď", "f": "&", "g": "ğ", "h": "#",
-    "j": "+", "k": "(", "l": ")", "z": "ž", "x": "×", "c": "ç",
-    "v": "/", "b": "!", "n": "ñ", "m": "—-"
+    ".": "?!…:;",
+    "е": "ё", "ь": "ъ", "р": "₽$€£",
+    "ж": ":;", "э": "'\"’", "б": "«“‘", "ю": "»”’",
+    "м": "—–-_", "и": "/\\|", "х": "×*+=",
+    "a": "á", "c": "ç", "d": "ď", "e": "éè", "g": "ğ", "i": "í",
+    "n": "ñ", "o": "ö", "s": "ß", "u": "ü", "z": "ž",
+    "k": "“‘«", "l": "”’»'\"", "m": "—–-_", "v": "/\\|", "x": "×*+="
 }
 
-function keys(text, original) {
-    if (!preferred[text])
+function digitKeys(digit, russian) {
+    const index = digits.indexOf(digit)
+    if (digit.length !== 1 || index < 0)
+        return []
+    return [digit, ...Array.from((russian ? russianDigits : englishDigits)[index])]
+}
+
+function keys(text, original, showNumberRow) {
+    if (text.length !== 1)
         return original || []
+    const russianIndex = russianTop.indexOf(text)
+    const column = russianIndex >= 0 ? russianIndex : englishTop.indexOf(text)
+    const digit = column >= 0 ? digits[column] : ""
     const result = [text]
-    for (const collection of [preferred[text], original || []]) {
+    // Qt removes the base letter and uses its index as the default selection.
+    // Keep ё first in either layout since it has no separate key.
+    if (text === "е")
+        result.push("ё")
+    if (digit && !showNumberRow)
+        result.push(...digitKeys(digit, russianIndex >= 0))
+    for (const collection of [preferred[text] || "", original || []]) {
         for (const symbol of collection) {
-            if (symbol && !result.includes(symbol))
+            if (symbol && symbol !== digit && !result.includes(symbol))
                 result.push(symbol)
         }
     }
-    return result
+    return result.length > 1 ? result : []
 }
 
 function hint(text, alternatives, uppercase) {

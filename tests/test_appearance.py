@@ -84,6 +84,7 @@ class AppearanceTests(unittest.TestCase):
         (shared / "qmldir").write_text("singleton Palette 1.0 DeckPalette.qml\n")
         shutil.copy(ROOT / "src" / "DeckPalette.qml", shared)
         shutil.copy(ROOT / "src" / "DeckAppearance.qml", page)
+        shutil.copy(ROOT / "src" / "DeckKeyHint.qml", page)
         fixture = self.folder / "appearance.qml"
         shutil.copy(ROOT / "tests" / "appearance.qml", fixture)
         env = dict(os.environ, XDG_RUNTIME_DIR=str(self.folder), QT_QPA_PLATFORM="offscreen",

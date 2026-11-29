@@ -56,6 +56,28 @@ QtObject {
         function linear(value) { return value <= 0.04045 ? value / 12.92 : Math.pow((value + 0.055) / 1.055, 2.4) }
         return 0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
     }
+    readonly property var keyHintStyle: usingSkin ? hintStyle(keyStart, keyEnd)
+        : hintStyle(theme ? theme.normalKeyBackgroundColor : systemColors.button)
+    readonly property var pressedKeyHintStyle: usingSkin
+        ? hintStyle(Qt.tint(keyStart, translucent(accentColor, 0.30)), Qt.tint(keyEnd, translucent(accentColor, 0.30)))
+        : hintStyle(theme ? theme.normalKeyPressedBackgroundColor : systemColors.highlight)
+    function hintStyle(start, end = start) {
+        let darkest = 1
+        let lightest = 0
+        // A gradient's darkest point can fall between its endpoints.
+        for (let i = 0; i <= 16; ++i) {
+            const light = luminance(Qt.tint(start, translucent(end, i / 16)))
+            darkest = Math.min(darkest, light)
+            lightest = Math.max(lightest, light)
+        }
+        const preferred = Qt.tint(textColor, translucent(accentColor, 0.35))
+        for (const ink of [preferred, textColor, Qt.rgba(1, 1, 1, 1), Qt.rgba(0, 0, 0, 1)]) {
+            const light = luminance(ink)
+            if ((light + 0.05) / (lightest + 0.05) >= 4.6 || (darkest + 0.05) / (light + 0.05) >= 4.6)
+                return { ink: ink, needsBacking: false, backing: "transparent" }
+        }
+        return { ink: preferred, needsBacking: true, backing: luminance(preferred) > 0.179 ? "black" : "white" }
+    }
     property Timer settingsPoll: Timer {
         running: skin.presented
         repeat: true
