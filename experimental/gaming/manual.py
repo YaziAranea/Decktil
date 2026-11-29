@@ -21,8 +21,6 @@ class ManualPilot(Pilot):
         self.layout_factory = layout_factory
         self.layout = None
         self.panel_locale = None
-        self.user_closed_at = None
-        self.user_closed_owner = None
         self.native_handoff = False
         self.cover_words = None
         self.handoff_deadline = 0.0
@@ -45,9 +43,7 @@ class ManualPilot(Pilot):
 
     def chord(self, now):
         if self.target is not None:
-            self.user_closed_at = now
-            self.user_closed_owner = self.target
-            self.stop()
+            self.close_by_user(now)
             return
         target = self.focus.target()
         if target is None or self.stock_open is True or now < self.native_grace_until:
@@ -61,22 +57,19 @@ class ManualPilot(Pilot):
     def report(self, packet, now):
         if not valid_report(packet):
             return
-        if self.native_handoff:
-            # Keep the panel mapped and honor its closing chord while Steam
-            # dismisses its inline UI. No keystrokes go to that UI.
-            self.last_report, self.last_report_at = packet, now
-            if self.edge.feed(packet):
-                self.chord(now)
-            elif self.probe_space:
-                values = self.frames.feed(packet, now)
-                if values is not None and values[5] & 1:
-                    self.space_probe = (values[9], now)
-                    self.send({'op': 'probeSpace', 'token': self.token, 'values': values})
-            return
         super().report(packet, now)
         if (self.waiting and self.release_at is None
                 and not (packet[8] & 0x40 or packet[9] & 0x20)):
             self.release_at = now
+
+    def report_pads(self, packet, previous, now):
+        if not self.native_handoff:
+            super().report_pads(packet, previous, now)
+        elif self.probe_space:
+            values = self.frames.feed(packet, now)
+            if values is not None and values[5] & 1:
+                self.space_probe = (values[9], now)
+                self.send({'op': 'probeSpace', 'token': self.token, 'values': values})
 
     def stock(self, events, now):
         if events is None:
@@ -176,6 +169,11 @@ class ManualPilot(Pilot):
 
     def _sync_locale(self, *, acknowledge=False):
         current = self.layout.locale()
+        if current != self.panel_locale:
+            # Reject queued picks immediately, including the interval before
+            # the Qt panel receives this locale and sends its reset event.
+            self.cover_words = None
+            self.update_words(None)
         if acknowledge or current != self.panel_locale:
             self.panel_locale = current
             self.send({'op': 'locale', 'token': self.token, 'locale': current})
@@ -325,6 +323,10 @@ class GamingSession:
                                              and self.library.ready and self.library.focus.editor() is not None)
             self._select(self.library if use_library else self.manual)
         self.current.report(packet, now)
+        if self.current is self.library and self.library.user_closed_at == now:
+            # AutoKeyboard observes the manual pilot in both SteamOS modes.
+            self.manual.user_closed_at = now
+            self.manual.user_closed_owner = self.library.user_closed_owner
 
     def event(self, message, now):
         if message.get('op') == 'ready':

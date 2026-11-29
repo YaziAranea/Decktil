@@ -89,6 +89,31 @@ class ManualTests(unittest.TestCase):
             panel.event(dict(pick, revision=panel.words.revision), 1.5)
         self.assertEqual(self.output.received, ['hel', 'hel', 'lo '])
 
+    def test_focus_change_during_evdev_completion_stops_remaining_strokes(self):
+        p = self.manual
+        p.event({'op': 'ready', 'xid': 52}, 0)
+        self.assertTrue(p.open_for(407, 1))
+        p.event({'op': 'shown', 'token': p.token}, 1.1)
+        key = ('page', 123, 'search', (1,))
+        other = ('page', 123, 'search', (2,))
+        p.observed_editor = lambda now: (407, key)
+        p.event({'op': 'text', 'text': 'hel', 'token': p.token}, 1.2)
+        focused = [key]
+        def strokes(value, guard):
+            for char in value:
+                if not guard():
+                    return False
+                self.output.received.append(char)
+                focused[0] = other
+            return True
+        with patch.object(self.output, 'text', side_effect=strokes), \
+                patch('inline_state.sample', side_effect=lambda _: ('editor', focused[0])):
+            p.event({'op': 'suggestion', 'prefix': 'hel', 'word': 'hello',
+                     'revision': p.words.revision, 'token': p.token}, 1.3)
+        self.assertEqual(self.output.received, ['hel', 'l'])
+        self.assertEqual(p.words.text, '')
+        self.assertTrue(p.visible)
+
     def test_accessibility_completion_requires_its_exact_focused_entry(self):
         key = ('atspi', 407, 200, ':1.42', '/doc', '/input')
         expected = (407, key)
@@ -99,6 +124,59 @@ class ManualTests(unittest.TestCase):
             sample.return_value = ('editor', key)
             self.assertTrue(self.manual.completion_field_matches(expected))
             sample.assert_called_with(407)
+
+    def test_locale_change_discards_queued_completion_before_panel_ack(self):
+        p = self.manual
+        layout = Mock()
+        locale = ["en_US"]
+        layout.locale.side_effect = lambda: locale[0]
+        layout.select.side_effect = lambda code: locale.__setitem__(0, code)
+        p.layout_factory = lambda guard: layout
+        p.event({"op": "ready", "xid": 52}, 0)
+        self.assertTrue(p.open_for(407, 0))
+        p.event({"op": "shown", "token": p.token}, .05)
+        key = ("page", 17, "search", (1,))
+        p.observed_editor = lambda now: (407, key)
+        with patch("inline_state.sample", return_value=("editor", key)):
+            for prefix, word, lang in (("war", "warm", "ru_RU"), ("вар", "варить", "en_US")):
+                p.event({"op": "text", "token": p.token, "text": prefix}, 1)
+                stale = {"op": "suggestion", "token": p.token, "prefix": prefix,
+                         "word": word, "revision": p.words.revision}
+                p.event({"op": "locale", "token": p.token, "locale": lang}, 1.1)
+                p.event(stale, 1.2)
+                self.assertEqual(self.output.received[-1], prefix)
+                self.assertEqual(p.words.text, "")
+
+    def test_back_cancels_warming_or_mapped_panel_and_discards_stale_callbacks(self):
+        for stage in ("warming", "show-pending", "visible", "cover"):
+            with self.subTest(stage=stage):
+                self.setUp()
+                p = self.manual
+                self.chord(p)
+                if stage != "warming":
+                    p.event({"op": "ready", "xid": 52}, .2)
+                    p.tick(.4)
+                    if stage != "show-pending":
+                        p.event({"op": "shown", "token": p.token}, .41)
+                    if stage == "cover":
+                        p.pause_for_native(.42)
+                old = p.token
+                packet = bytearray(report(touch=1, click=1))
+                packet[8] |= 0x20
+                p.report(bytes(packet), .45)
+                self.assertIsNone(p.target)
+                self.assertEqual(p.user_closed_owner, 407)
+                p.event({"op": "ready", "xid": 52}, .5)
+                p.tick(.7)
+                self.assertFalse(p.visible or p.show_pending)
+                self.chord(p, 1)
+                p.tick(1.5)
+                p.event({"op": "shown", "token": p.token}, 1.6)
+                p.event({"op": "text", "token": old, "text": "stale"}, 1.7)
+                p.event({"op": "hide", "token": old}, 1.7)
+                p.event({"op": "text", "token": p.token, "text": "new"}, 1.8)
+                self.assertEqual(self.output.received, ["new"])
+                self.assertTrue(p.visible)
 
     def test_different_focus_native_keyboard_and_foreign_request_veto_before_show(self):
         for change in ('focus','window','external-request'):

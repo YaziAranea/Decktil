@@ -655,7 +655,8 @@ def runtime_changes(state):
 # pre-release build that preceded the final KWin script lifecycle fix.
 MANUAL_BASELINES = {
     "DeckNumberRow.qml": {None},
-    "bridge.py": {"ae15a10f82cb2bc43100fee0ceea2dc840225293b5a3a09fcfe25cb77baeaa76",
+    "bridge.py": {"0d8e428f0a274678b19f3380c41b5d6512823b09771e61adbd6fa8bef8be023f",
+                  "ae15a10f82cb2bc43100fee0ceea2dc840225293b5a3a09fcfe25cb77baeaa76",
                   "929c810fc4d5d9783f1a84b601a78b79b51ff5ec39038608cee5021d0f696966",
                   "0011fb687fd360bdd33ad6ad0790889befceeba21af8ab7df7c837bb9ed059c6"},
     "chord.py": {"15faef7fe5a065b4258474d7ffd13dc65985f622533bff9e50a1f8268c4f9e71"},
@@ -686,7 +687,8 @@ MANUAL_BASELINES = {
                                "9085e5b72744e16a4dd1d381dc9547aa154dd6406099835b4d4d4c2b089cd96c"},
     "words/NOTICE.md": {"2df04eb33e175552c785e9310269cf42390433b19a40162e32568cd85548be22",
                         "d8f89bc39fa0a051ab13fe7b1d463c7ad69da97bec1097dc38171baaf740adb6"},
-    "personal.py": {"1886fa6bef526fe127d3fcbe93a0bfb0f4b9f2ee7a8b2e18a8b2677fb674bd71",
+    "personal.py": {"c1b792a3fc6563e5ec42f7c5dee7ef9494afa692b25c8f99d2b1a6b118c414cf",
+                    "1886fa6bef526fe127d3fcbe93a0bfb0f4b9f2ee7a8b2e18a8b2677fb674bd71",
                     "f8165b1a13ae2db6a7c39acf1e43b9fe999607b3e0bcc39107e97e7de8f56a7c"},
     "DeckGameWordRow.qml": {None, "c1f13df31c87907538b2b8ffdfa5bdc610aa72e9e30c956edad7cdedabcb311c"},
     "appearance.py": {"e487dd18081f238fd644bcd2aec0d68d708ffdf7d58643af8069731300b79646",

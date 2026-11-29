@@ -426,6 +426,7 @@ class Bridge(dbus.service.Object):
         except OSError:
             self.close_device()
             self.watch = 0
+            self.sync_profile()
             return GLib.SOURCE_REMOVE
         return GLib.SOURCE_CONTINUE
 
@@ -514,9 +515,10 @@ class Bridge(dbus.service.Object):
                     self.last_down = self.last_frame = None
                     self.feedback.begin()
                     log.info("Deck input active for Plasma Keyboard")
-            if not self.visible or self.locked:
-                if not error:
-                    self.sync_profile()
+            # Attach, detach, or a quick hide/show can overtake a Steam
+            # profile operation. Apply the latest request on completion.
+            if p.returncode == 0 and (self.panel_epoch != epoch or not self.visible or self.locked):
+                self.sync_profile()
             return GLib.SOURCE_REMOVE
         GLib.timeout_add(40, complete)
 

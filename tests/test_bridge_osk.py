@@ -228,6 +228,55 @@ class DesktopOskHandoff(unittest.TestCase):
         a.sync_profile()
         self.assertEqual(start.call_args.args[0][-1], "leave")
 
+    def test_disconnect_during_held_erase_releases_profile_without_waiting_for_poll(self):
+        a = self.adapter
+        report = self.physical_reports()
+        a.job = None
+        a.panel_epoch = 0
+        a.popup_guard = Mock()
+        report()
+        report(True, pad=True)
+        serial = a.erase_serial
+        self.assertIsNotNone(serial)
+        rd, wr = os.pipe2(os.O_NONBLOCK)
+        os.close(wr)
+        a.fd = rd
+        start = self.enterContext(patch.object(bridge.subprocess, "Popen"))
+        self.enterContext(patch.object(bridge.GLib, "timeout_add"))
+        self.assertEqual(a.read_reports(rd, GLib.IO_HUP), GLib.SOURCE_REMOVE)
+        self.assertIsNone(a.fd)
+        self.assertFalse(a.can_route())
+        a.CancelRepeat.assert_called_once_with()
+        a.CloseOnEmpty(serial)
+        a.chord._request.assert_not_called()
+        self.assertEqual([call.args[0][-1] for call in start.call_args_list], ["leave"])
+
+    def test_profile_job_rechecks_latest_visibility_after_reopen(self):
+        a = self.adapter
+        a.job, a.panel_epoch, a.retry, a.enter_error = None, 0, 0, ""
+        a.chord.last_desktop_osk = None
+        a.visible = False
+        a.next_mouse_check = 0
+        start = self.enterContext(patch.object(bridge.subprocess, "Popen"))
+        clock = self.enterContext(patch.object(bridge.GLib, "timeout_add"))
+        job = start.return_value
+        job.poll.return_value = job.returncode = 0
+        job.communicate.return_value = (None, "")
+        for cycle in range(3):
+            a.sync_profile()
+            self.assertEqual(start.call_args.args[0][-1], "leave")
+            finished_leaving = clock.call_args.args[1]
+            a.panel_epoch += 1
+            a.visible = True
+            a.sync_profile()  # Cannot acquire until the earlier leave has completed.
+            finished_leaving()
+            self.assertEqual(start.call_args.args[0][-1], "enter")
+            finished_entering = clock.call_args.args[1]
+            finished_entering()
+            self.assertTrue(a.can_route())
+            a.panel_epoch += 1
+            a.visible = False
+
     def test_pointer_reentry_rechecks_hidden_desktop_and_support_for_text(self):
         a = self.adapter
         a.visible = False

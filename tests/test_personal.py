@@ -89,6 +89,14 @@ class PersonalDictionary(unittest.TestCase):
         self.assertEqual(personal.suggestions("en", "", "", "nerlux"), [])
         self.assertEqual(personal.suggestions("ru", "", "", "зоврик"), [])
 
+    def test_clear_during_first_enable_can_initialize_the_empty_database(self):
+        with closing(personal._open(self.db, create=True)):
+            personal.clear()
+            self.assertFalse(personal.enabled())
+        personal.set_enabled(True)
+        personal.learn(personal.session(), "en", "", "", "quibble")
+        self.assertEqual(personal.suggestions("en", "", "", "qui"), ["quibble"])
+
     def test_pause_clear_and_late_word(self):
         personal.set_enabled(True)
         first = personal.session()

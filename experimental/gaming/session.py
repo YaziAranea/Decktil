@@ -33,6 +33,7 @@ class Pilot:
         self.xid = None
         self.stock_open = self.target = self.sink = None
         self.token = 0
+        self.user_closed_at = self.user_closed_owner = None
         self.next_guard = self.shown_by = 0.0
         self.last_report = self.last_report_at = None
         self.displaced = None
@@ -119,6 +120,20 @@ class Pilot:
         if self.edge.feed(packet):
             self.chord(now)
             return
+        if (self.target is not None and previous is not None and packet[8] & 0x20
+                and not previous[8] & 0x20 and not packet[9] & 0x20):
+            # The device is read-only. Steam still receives its Back press,
+            # while a pending or visible Decktil panel relinquishes the field.
+            self.close_by_user(now)
+            return
+        self.report_pads(packet, previous, now)
+
+    def close_by_user(self, now):
+        self.user_closed_at = now
+        self.user_closed_owner = getattr(self.target, "xid", self.target)
+        self.stop()
+
+    def report_pads(self, packet, previous, now):
         if self.visible:
             values = self.frames.feed(packet, now)
             if values is not None:
@@ -306,10 +321,13 @@ class Pilot:
                 value = self.words.completion(field, message.get('revision'), message.get('prefix'), message.get('word'))
                 if value is None:
                     return
-                if not self.completion_field_matches(field):
+                # Gamescope commits the suffix in one operation; evdev sends
+                # individual strokes. Bind every delivery guard to the field
+                # that supplied the candidate, even within the same window.
+                sent = self.sink.text(value, lambda: same_editor() and self.completion_field_matches(field))
+                if not sent and same_editor():
                     self.update_words(None)
                     return
-                sent = self.sink.text(value, same_editor)
             elif op == 'text' and isinstance(message.get('text'), str):
                 value = message['text']
                 sent = self.sink.text(value, same_editor)

@@ -66,6 +66,9 @@ def clear():
     with closing(_open(path)) as db, db:
         db.execute("PRAGMA secure_delete=ON")
         db.execute("BEGIN IMMEDIATE")
+        # First enable creates the file before opening its schema transaction.
+        # A clear request can get the write lock during that interval.
+        _init(db)
         db.execute("DELETE FROM entries")
         db.execute("UPDATE settings SET generation=? WHERE id=1", (uuid4().hex,))
 
