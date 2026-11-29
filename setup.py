@@ -346,7 +346,7 @@ def configured_shortcut():
 
 def service_files_match():
     """Recognize the shipped service and the earlier %h desktop installation."""
-    if any(not p.is_file() or p.is_symlink() for p in (ENTRY, UNIT, APP / "profile.py")):
+    if any(not p.is_file() or p.is_symlink() for p in (ENTRY, UNIT)):
         return False
     values = []
     for path, section, keys in ((UNIT, "Service", ("ExecStart", "ExecStopPost")),
@@ -369,8 +369,8 @@ def service_files_match():
 def installation(state):
     claimed = state.get("files", {})
     core = ("bridge.py", "profile.py", "keyboard.py", "chord.py", "DeckSelector.qml")
-    prepared = (service_files_match() and os.access(APP / "keyboard.py", os.X_OK)
-                and all((APP / name).is_file() for name in core))
+    prepared = (not APP.is_symlink() and service_files_match() and os.access(APP / "keyboard.py", os.X_OK)
+                and all((APP / name).is_file() and not (APP / name).is_symlink() for name in core))
     appid = configured_shortcut() if prepared else None
     if MANIFEST.is_file():
         # The manifest is written before each file. A partial prepare remains
@@ -389,6 +389,20 @@ def installation(state):
     if APP.is_symlink() or any(path.exists() or path.is_symlink() for path in reserved):
         return "unmanaged", False, None
     return "missing", False, None
+
+
+def managed_runtime_repairable(state):
+    """A previously enabled installation can restore its missing package files."""
+    if not state.get("enabled") or APP.is_symlink() or not service_files_match():
+        return False
+    owned = state["files"]
+    required = (ENTRY, UNIT, TEMPLATE, *(APP / name for name in
+                ("profile.py", "keyboard.py", "bridge.py", "chord.py", "DeckSelector.qml")))
+    if any(str(path) not in owned for path in required) or not TEMPLATE.is_file() or TEMPLATE.is_symlink():
+        return False
+    runtime = {APP / name for name in RUNTIME_FILES}
+    return all(not path.is_symlink() and (path.is_file() or (path in runtime and not path.exists()))
+               for path in map(Path, owned) if path.is_relative_to(APP))
 
 
 def unit_state():
@@ -464,12 +478,13 @@ def transaction_file():
 def status(state):
     kind, prepared, appid = installation(state)
     session = desktop_session()
+    repairable = kind == "managed" and not prepared and managed_runtime_repairable(state)
     mode = "steam" if kind == "missing" else "mixed"
     recovery = "pending" in load_mode() or transaction_file().is_file()
     first_setup = kind == "managed" and not state.get("enabled", False)
     if first_setup and not recovery:
         mode = "steam"
-    elif prepared and session and not recovery:
+    elif (prepared or repairable) and session and not recovery:
         mode = effective_mode(snapshot())
     if kind == "managed" and prepared and appid is None:
         try:
@@ -478,7 +493,7 @@ def status(state):
             pass
     return {"installation": kind, "mode": mode, "prepared": prepared,
             "setup_complete": kind == "manual" or (kind == "managed" and not first_setup),
-            "shortcut_appid": appid, "can_switch": prepared and session,
+            "shortcut_appid": appid, "can_switch": (prepared or repairable) and session,
             "supported_session": session, "recovery_pending": recovery,
             "personal_enabled": personal.enabled(), **fullscreen_installer().status(UNIT.parent),
             **browser_config.status(STATE_DIR / "chrome-accessibility.json")}
@@ -556,7 +571,8 @@ def switch_mode(state, choice):
             cmd("/usr/bin/python3", str(APP / "profile.py"), "leave")
             unload_popup_guard()
         elif not panel_state()["available"]:
-            raise RuntimeError("KWin has not loaded the Plasma keyboard input method")
+            reload_input_method()
+            verify_settings(before, available=True)
         return
     store_mode({**settings, "pending": before})
     original_policy = before["policy"]
@@ -623,6 +639,8 @@ def runtime_changes(state):
         if target.is_file():
             old_data = target.read_bytes()
             if old_data == new_data:
+                if old != digest(new_data) or (name == "keyboard.py" and not os.access(target, os.X_OK)):
+                    changes.append(name)
                 continue
             if digest(old_data) != old:
                 raise RuntimeError(f"An unmanaged or modified file exists: {target}")
@@ -641,17 +659,20 @@ MANUAL_BASELINES = {
                   "929c810fc4d5d9783f1a84b601a78b79b51ff5ec39038608cee5021d0f696966",
                   "0011fb687fd360bdd33ad6ad0790889befceeba21af8ab7df7c837bb9ed059c6"},
     "chord.py": {"15faef7fe5a065b4258474d7ffd13dc65985f622533bff9e50a1f8268c4f9e71"},
-    "field_return.py": {None, "0728de06b9c7d127ae395c4d8e51220965394ee8c466c97cf7a15822a39b4481",
+    "field_return.py": {"e78858ba9c481c4f5df3bf458bd925e6b6406c265f758dd55fec5bf06f7610ec",
+                        None, "0728de06b9c7d127ae395c4d8e51220965394ee8c466c97cf7a15822a39b4481",
                         "46d2500e5df212bbf17ed802b8b60a28db13e9af0774bfdb7ebcb9281fa5a759"},
     "DeckSelector.qml": {"2c17cc46eff4b3dca06c7eae1ef9b9a173014ec2fc88a0ca60ae2a0f8e1dca80",
                          "b346b30d5b11a91aac0284b6d52c3eea1ce90ab3caba1ac51d382f19e7f8e241"},
     "suppress-steam-osk.js": {"3c89b9d680714acdba78c18262b20fbfcf78a83de2fb5a9eba72aacf4ad819b2"},
     "browser-field-return.js": {None, "356ada906b29bdf16ab48322eec199815785c85841fb923bd01b965b6f004140"},
-    "keyboard.py": {"341e0627c2b890fb601377aa102c5c1b3334ef12f3cf1f7d8b98a0029157a5d6",
+    "keyboard.py": {"f71261e67e522ad08eb7f341cce7f832e6403f82afddcf3cca8aa768c0991087",
+                    "341e0627c2b890fb601377aa102c5c1b3334ef12f3cf1f7d8b98a0029157a5d6",
                     "a64b79391cb01087bb28b4d61021a93626df0095e0f409552fadad59d1751eb6",
                     "2ce8338d3cb04a6e2ed5f63d7b62dcfd09ab00d45e28d798e16cb3e59ad43436"},
     "DeckWordRow.qml": {"9e563f18f543511c7fa27a2b58adc853b0d95c6b4a6982bea074d7265feb6500"},
-    "DeckPrediction.js": {"53c5d3dba00cb4413a77d21042594454aadb2222662b2e636c1f2f3e9902532b"},
+    "DeckPrediction.js": {"dc79570e198aab73dbc56549e7d8cb8bf1287cef4dfaa419d2eae7751e8516e7",
+                          "53c5d3dba00cb4413a77d21042594454aadb2222662b2e636c1f2f3e9902532b"},
     "DeckGrammar.js": {"2fef46924fecb49554a65be796d4641674bf3b97237132935f4ea3d7f4d4d6a3"},
     "words/ru.txt.gz": {"50c4576756edba78983e0bd33a16ce6c92dd0a36ec321b729e6e230ec9aa3d15",
                         "1f6cfe3e8229c1b29b194213a98ce497ca080196d5506c73e57bbd2d6a224f01"},
@@ -665,14 +686,58 @@ MANUAL_BASELINES = {
                                "9085e5b72744e16a4dd1d381dc9547aa154dd6406099835b4d4d4c2b089cd96c"},
     "words/NOTICE.md": {"2df04eb33e175552c785e9310269cf42390433b19a40162e32568cd85548be22",
                         "d8f89bc39fa0a051ab13fe7b1d463c7ad69da97bec1097dc38171baaf740adb6"},
-    "personal.py": {"f8165b1a13ae2db6a7c39acf1e43b9fe999607b3e0bcc39107e97e7de8f56a7c"},
+    "personal.py": {"1886fa6bef526fe127d3fcbe93a0bfb0f4b9f2ee7a8b2e18a8b2677fb674bd71",
+                    "f8165b1a13ae2db6a7c39acf1e43b9fe999607b3e0bcc39107e97e7de8f56a7c"},
     "DeckGameWordRow.qml": {None, "c1f13df31c87907538b2b8ffdfa5bdc610aa72e9e30c956edad7cdedabcb311c"},
-    "appearance.py": {"7f97135379eeca20d06732f7f49d574a23e54aff5f9d4598949525ed1173b7cf"},
+    "appearance.py": {"e487dd18081f238fd644bcd2aec0d68d708ffdf7d58643af8069731300b79646",
+                      "7f97135379eeca20d06732f7f49d574a23e54aff5f9d4598949525ed1173b7cf"},
     "DeckPalette.qml": {"10fb1f1fcbbf65e986888bf226ad474681b12a29c454767e024f1c3e95e1f44b"},
     "DeckLearning.js": {"c69785f8f3991ead65cf531965773988d9b7cd03ab8d9d82efb61dc333290fa6"},
     "DeckPersonal.qml": {"f596ab5aa967de4df1c806c093c42f8455c3c913832f06bfa3023733cab718e5"},
 }
 OLD_PROFILE_BLOCK = "27441fbd2a7e9d4397b9d1107ba6dc43f059fb967d7daf11b446209cac6ed00b"
+
+
+# SHA-256 of the activation block in the original manager and manual installs.
+OLD_PROFILE_ACTIVATION = {
+    True: "82223dfaf7593490d4eb6dc3afdee07a77609251225512091694f01ba441f32a",
+    False: "2ade22e964c101474c63d9fc72b0cb0f8c9b59a5266a9215e2b7e6ef86b77f81",
+}
+
+
+def upgrade_manual_profile(current, wanted):
+    if current is None:
+        return None
+    start, stop = b"def controller_mappings(", b"def watch_refresh("
+    bindings = wanted[wanted.index(start):wanted.index(stop)]
+    if bindings not in current:
+        old_start = b"def default_button_binding("
+        if current.count(old_start) != 1 or current.count(stop) != 1:
+            return None
+        begin, end = current.index(old_start), current.index(stop)
+        if digest(current[begin:end]) != OLD_PROFILE_BLOCK:
+            return None
+        current = current[:begin] + bindings + current[end:]
+
+    # Manual profiles have their own AppID and predate the managed install's
+    # digest file. Patch only the verified activation code and retain both.
+    start, stop = b"    expected = inherited_template(source)", b"\n\ndef main("
+    if current.count(start) != 1 or current.count(stop) != 1:
+        return None
+    begin, end = current.index(start), current.index(stop)
+    previous = current[begin:end]
+    activation = wanted[wanted.index(start):wanted.index(stop)]
+    managed = b"atomic_text(TEMPLATE_DIGEST," in previous
+    if not managed:
+        write_digest = b"        if refresh:\n            atomic_text(TEMPLATE_DIGEST, hashlib.sha256(expected.encode()).hexdigest())\n"
+        if activation.count(write_digest) != 1:
+            raise RuntimeError("Unrecognized managed Steam profile activation code")
+        activation = activation.replace(write_digest, b"")
+    if previous == activation:
+        return current
+    if digest(previous) != OLD_PROFILE_ACTIVATION[managed]:
+        return None
+    return current[:begin] + activation + current[end:]
 
 
 def manual_runtime_updates():
@@ -686,17 +751,11 @@ def manual_runtime_updates():
         if current == wanted:
             continue
         if name == "profile.py":
-            start = b"def controller_mappings("
-            stop = b"def watch_refresh("
-            new = wanted[wanted.index(start):wanted.index(stop)]
-            if current is not None and new in current:
+            merged = upgrade_manual_profile(current, wanted)
+            if merged is not None:
+                if merged != current:
+                    updates[name] = (current, merged)
                 continue
-            old_start = b"def default_button_binding("
-            if current is not None and current.count(old_start) == 1 and current.count(stop) == 1:
-                begin, end = current.index(old_start), current.index(stop)
-                if digest(current[begin:end]) == OLD_PROFILE_BLOCK:
-                    updates[name] = (current, current[:begin] + new + current[end:])
-                    continue
         elif (digest(current) if current is not None else None) in MANUAL_BASELINES[name]:
             updates[name] = (current, wanted)
             continue
@@ -711,12 +770,15 @@ def restore_all(fullscreen, pending):
         fullscreen.disable(UNIT.parent)
     if "backup" in pending:
         backup = STATE_DIR / pending["backup"]
+        written = pending.get("runtime_written", pending.get("manual_written", {}))
         for name in pending.get("backed_up", pending["changes"]):
-            if name in pending.get("manual_written", {}):
-                target = APP / name
-                if (target.is_symlink() or not target.is_file()
-                        or digest(target.read_bytes()) != pending["manual_written"][name]):
-                    continue
+            target = APP / name
+            expected = written.get(name)
+            if name == "steam-shortcut.json" and pending["manifest"] is not None:
+                expected = load_manifest()["files"].get(str(target))
+            if expected is not None and (target.is_symlink() or not target.is_file()
+                                         or digest(target.read_bytes()) != expected):
+                continue
             previous = backup / name
             if previous.is_file():
                 save(APP / name, previous.read_bytes(), previous.stat().st_mode & 0o777)
@@ -755,7 +817,8 @@ def switch_all(state, choice, *, uninstall=False):
             state = load_manifest()
         resume_interrupted(load_mode())
         kind, prepared, _ = installation(state)
-        has_desktop = kind in ("managed", "manual") and prepared
+        repairable = kind == "managed" and not prepared and managed_runtime_repairable(state)
+        has_desktop = (kind in ("managed", "manual") and prepared) or repairable
         if not has_desktop and choice == "plasma":
             raise RuntimeError("The keyboard adapter is missing or its service belongs to another installation")
         before = fullscreen.capture(UNIT.parent)
@@ -764,13 +827,19 @@ def switch_all(state, choice, *, uninstall=False):
                 fullscreen.uninstall(UNIT.parent)
             return
         manual = manual_runtime_updates() if choice == "plasma" and kind == "manual" else {}
-        changes = runtime_changes(state) if choice == "plasma" and kind == "managed" else list(manual)
+        changes = runtime_changes(state) if kind == "managed" and (choice == "plasma" or repairable) else list(manual)
+        if repairable and choice == "steam":
+            # Restore just the missing files needed by the desktop switch and
+            # the profile's leave action, without upgrading the other modules.
+            changes = [name for name in changes if not (APP / name).is_file()
+                       or (name == "keyboard.py" and not os.access(APP / name, os.X_OK))]
         # Verify all host dependencies and the immutable snapshot before switching anything.
         release = fullscreen.prepare_release() if choice == "plasma" else None
         pending = {"desktop": snapshot() if has_desktop else None, "fullscreen": before,
                    "mode": load_mode(), "manifest": load_manifest() if MANIFEST.exists() else None,
                    "changes": changes, "fullscreen_touched": False,
-                   "manual_written": {name: digest(new) for name, (_, new) in manual.items()}}
+                   "runtime_written": {name: digest(manual[name][1] if name in manual else
+                                       (PACKAGE / "src" / name).read_bytes()) for name in changes}}
         pending["reload_method"] = bool(changes) and (not manual or any(
             name == "keyboard.py" or name.startswith(("Deck", "words/")) for name in manual))
         backed_up = list(changes)

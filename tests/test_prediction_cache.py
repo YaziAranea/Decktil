@@ -20,6 +20,65 @@ class PredictionCacheTests(unittest.TestCase):
             spec.loader.exec_module(keyboard)
         return keyboard
 
+    def test_word_list_failure_keeps_keys_usable_and_recovers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            keyboard = self.load_keyboard(directory)
+            source = root / "en.txt.gz"
+            index, spelling = root / "DeckWords.js", root / "DeckSpelling.js"
+            for payload in (None, b"broken", gzip.compress(b"hello\n")[:-4], gzip.compress(b"\xff")):
+                with self.subTest(payload=payload):
+                    if payload is not None:
+                        source.write_bytes(payload)
+                    with contextlib.redirect_stderr(io.StringIO()):
+                        keyboard.write_completions(index, source, spelling)
+                    self.assertIn("var words = {}", index.read_text())
+                    self.assertIn("var spelling = {}", spelling.read_text())
+            source.write_bytes(gzip.compress(b"hello\n"))
+            keyboard.write_completions(index, source, spelling)
+            self.assertIn("hello", index.read_text())
+            self.assertIn('"llo":1', spelling.read_text())
+
+    def test_distinct_models_with_same_archive_timestamp(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            keyboard = self.load_keyboard(directory)
+            dictionary, phrases, morphology = (root / name for name in ("words.gz", "next.gz", "morph.gz"))
+            indexes = [root / name for name in ("words.js", "spelling.js", "next.js", "morph.js")]
+            for letter in ("a", "b"):
+                models = [
+                    (dictionary, "de" + letter + "ck"),
+                    (phrases, json.dumps({"format": 1, "bigram": {"deck": [letter]}, "trigram": {}})),
+                    (morphology, json.dumps({"format": 1, "families": [[letter, "NOUN", []]]})),
+                ]
+                for path, content in models:
+                    path.write_bytes(gzip.compress(content.encode(), mtime=0))
+                    os.utime(path, ns=(0, 0))
+                keyboard.write_completions(indexes[0], dictionary, indexes[1])
+                keyboard.write_predictions(indexes[2], phrases)
+                keyboard.write_morphology(indexes[3], morphology)
+                self.assertIn("de" + letter + "ck", indexes[0].read_text())
+                self.assertIn(letter + "ck", indexes[1].read_text())
+                self.assertIn('["' + letter + '"]', indexes[2].read_text())
+                payload = indexes[3].read_text().split("JSON.parse(", 1)[1].rstrip().removesuffix(")")
+                self.assertEqual(json.loads(json.loads(payload))["families"][0][0], letter)
+
+    def test_corrupt_generated_data_is_rebuilt_from_a_healthy_source(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            keyboard = self.load_keyboard(directory)
+            dictionary = root / "words.gz"
+            dictionary.write_bytes(gzip.compress(b"hello\nhey\n"))
+            index, spelling = root / "words.js", root / "spelling.js"
+            keyboard.write_completions(index, dictionary, spelling)
+            original = index.read_bytes()
+            for damaged in (original.split(b"var words")[0], original.replace(b"hello", b"hellx"),
+                            b"\xff", spelling.read_bytes()):
+                with self.subTest(damaged=damaged[:32]):
+                    index.write_bytes(damaged)
+                    keyboard.write_completions(index, dictionary, spelling)
+                    self.assertEqual(index.read_bytes(), original)
+
     def test_only_alphabet_and_period_keys_gain_the_alternates_menu(self):
         with tempfile.TemporaryDirectory() as directory:
             keyboard = self.load_keyboard(directory)

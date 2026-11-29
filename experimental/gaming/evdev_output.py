@@ -151,8 +151,11 @@ def _strokes(display, requested, base):
 
 
 def _verify_codes(display):
-    result = subprocess.run(["xkbcomp", "-xkb", display, "-"], stdout=subprocess.PIPE,
-                            stderr=subprocess.DEVNULL, timeout=2, check=False)
+    try:
+        result = subprocess.run(["xkbcomp", "-xkb", display, "-"], stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, timeout=2, check=False)
+    except subprocess.TimeoutExpired as error:
+        raise OSError("Xwayland keyboard map query timed out") from error
     names = {name: int(code) for name, code in re.findall(rb"<(\w+)>\s*=\s*(\d+);", result.stdout)}
     if result.returncode or any(names.get(name.encode()) != code + 8 for code, name in _NAMES.items()):
         raise OSError("Xwayland does not have the expected evdev keycodes")

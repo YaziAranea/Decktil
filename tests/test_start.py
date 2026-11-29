@@ -45,6 +45,13 @@ class MenuInstallTests(unittest.TestCase):
         for unit in ("decktil-bigpicture.service", "decktil-gaming-pilot.service"):
             self.assertTrue((gaming / unit).is_file())
 
+    def test_reopening_download_repairs_missing_installed_manager_module(self):
+        manager, menu = start.install_manager(self.source, self.data)
+        module = manager.with_name("appearance_page.py")
+        module.unlink()
+        self.assertEqual(start.install_manager(self.source, self.data), (manager, menu))
+        self.assertEqual(module.read_bytes(), (self.source / module.name).read_bytes())
+
     def test_incomplete_download_preserves_working_menu(self):
         manager, menu = start.install_manager(self.source, self.data)
         previous = menu.read_bytes()

@@ -1,4 +1,7 @@
 import unittest
+from unittest.mock import Mock
+
+from output import GamescopeOutput
 
 from session import Pilot
 from test_controller import report
@@ -51,6 +54,21 @@ class SessionTests(unittest.TestCase):
         self.p.report(report(), at)
         self.p.report(report(guide=True, x=True), at + .01)
         self.p.report(report(), at + .02)
+
+    def test_unsupported_vertical_arrow_keeps_v1_panel_typing(self):
+        self.handoff()
+        self.p.event({'op': 'shown', 'token': self.p.token}, .23)
+        wire = object.__new__(GamescopeOutput)
+        wire.version = 1
+        wire._socket = Mock()
+        wire._commit = Mock(return_value=True)
+        self.p.sink = wire
+        for key in ('up', 'down'):
+            self.p.event({'op': 'action', 'action': key, 'token': self.p.token}, .25)
+        wire._commit.assert_not_called()
+        self.assertTrue(self.p.visible)
+        self.p.event({'op': 'text', 'text': 'x', 'token': self.p.token}, .26)
+        wire._commit.assert_called_once()
 
     def handoff(self):
         self.chord()

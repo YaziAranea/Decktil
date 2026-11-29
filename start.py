@@ -41,7 +41,23 @@ def install_manager(source, data_dir):
         for name, content in sorted(payload.items()):
             fingerprint.update(name.encode() + b"\0" + hashlib.sha256(content).digest())
         version = store / fingerprint.hexdigest()
-        if not version.is_dir():
+        if version.is_symlink():
+            raise RuntimeError(f"Installed manager directory was replaced: {version}")
+        if version.is_dir():
+            # Reopening the original download can repair an incomplete menu
+            # installation without replacing any locally edited files.
+            missing = []
+            for name, content in payload.items():
+                destination = version / name
+                if destination.resolve() != version.resolve() / name:
+                    raise RuntimeError(f"Installed manager file was replaced: {destination}")
+                if not destination.exists():
+                    missing.append((destination, content))
+                elif not destination.is_file() or destination.read_bytes() != content:
+                    raise RuntimeError(f"Installed manager contains a modified file: {destination}")
+            for destination, content in missing:
+                setup.save(destination, content, 0o644)
+        else:
             # Only a complete, immutable copy can become the menu target. A manager
             # that is already running keeps using the backend it started with.
             with tempfile.TemporaryDirectory(dir=store) as temp:

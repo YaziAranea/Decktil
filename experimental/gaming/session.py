@@ -223,6 +223,10 @@ class Pilot:
             return field
         return None
 
+    def completion_field_matches(self, field):
+        # LibraryFocus binds the delivery guard to a particular accessible editor.
+        return True
+
     def update_words(self, field, *, delivered_at=None, choice="", generation="", **edit):
         changed_field = field != self.words.field
         inserted, action = edit.get("inserted", ""), edit.get("action")
@@ -301,6 +305,9 @@ class Pilot:
             if op == 'suggestion':
                 value = self.words.completion(field, message.get('revision'), message.get('prefix'), message.get('word'))
                 if value is None:
+                    return
+                if not self.completion_field_matches(field):
+                    self.update_words(None)
                     return
                 sent = self.sink.text(value, same_editor)
             elif op == 'text' and isinstance(message.get('text'), str):

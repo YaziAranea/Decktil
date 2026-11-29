@@ -166,7 +166,9 @@ def private_session(root):
     picker.emit("color-set")
     page().direction.set_active_id("horizontal")
     assert page().theme_buttons["custom"].get_active()
+    page().number_row.set_active(False)
     window.language.set_active(0)
+    assert not page().number_row.get_active(), "Language change discarded the number-row choice"
     assert page().draft["keyStart"].lower() == "#7d31b7"
     page().apply.clicked()
     page().theme_buttons["default"].clicked()
@@ -184,6 +186,12 @@ def private_session(root):
     assert page().draft["text"] == appearance.PRESETS["porcelain"]["text"]
     click("back")
     assert appearance.load()["preset"] == "default"
+    click("appearance")
+    appearance.save({"preset": "midnight"})
+    page().number_row.set_active(True)
+    page().apply.clicked()
+    assert appearance.load()["preset"] == "midnight", "Changing only the row reverted an external theme change"
+    click("back")
     fixture = root / "state.json"
     state = json.loads(fixture.read_text())
     # Previously configured Chrome remains under the user’s control.

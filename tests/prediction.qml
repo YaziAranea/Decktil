@@ -117,9 +117,16 @@ QtObject {
                  ["with", "I"], "prefer the more specific ending on an unseen word")
             same(Prediction.suggestions(rare, {}, {unzipped:["files"]}, {}, [], null, null, backoff),
                  ["files"], "observed phrase before endings")
+            for (const example of [["веб-", "веб-хук", "ru_RU"], ["plug-", "plug-in", "en_US"]]) {
+                const [prefix, word, lang] = example
+                const words = {}
+                words[prefix.slice(0, 2)] = [word]
+                same(Prediction.suggestions(Prediction.context(prefix, prefix.length, lang),
+                                            words, {}, {}), [word], "compound at a hyphen")
+            }
             same(choices("hello, how |", "en_US"), ["are", "have"], "conversational comma")
             same(choices("hello. how |", "en_US"), ["have", "are", "is"], "sentence boundary")
-            for (const input of ["|", "абв|", "foo@h|", "example.h|", "h|ello", "foo@he|", "example.he|", "9he|", "_he|", "яhe|",
+            for (const input of ["|", "абв|", "foo@h|", "example.h|", "he|.example", "h|ello", "foo@he|", "example.he|", "9he|", "_he|", "яhe|",
                                  "he|llo", "he|世", "hell|2", "I don|’t", "hello |word", "hello\n|"])
                 same(choices(input, "en_US"), [], "protected position " + input)
             same(apply("H|", "en_US", "Hello"), "Hello |", "complete and append one space")

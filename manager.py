@@ -364,7 +364,10 @@ class KeyboardWindow(Gtk.ApplicationWindow):
         self.header.set_title(self.t("title"))
         self.set_title(self.t("title"))
         self.language.get_accessible().set_name(self.t("language"))
+        layout_draft = None
         for child in self.body.get_children():
+            if self.page == "appearance" and hasattr(child, "number_row"):
+                layout_draft = child.number_row.get_active()
             child.destroy()
         showing_setup = self.page != "choose"
         if showing_setup != self.showing_setup and not self.is_maximized():
@@ -380,7 +383,7 @@ class KeyboardWindow(Gtk.ApplicationWindow):
         if self.page == "appearance":
             from appearance_page import AppearancePage
             self.body.add(AppearancePage(self.lang, self.appearance_draft, self.appearance_custom,
-                                         lambda: self.navigate("choose")))
+                                         lambda: self.navigate("choose"), number_row=layout_draft))
             self.body.show_all()
             return
         heading = Gtk.Box(spacing=8)

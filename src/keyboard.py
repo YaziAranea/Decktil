@@ -2,11 +2,14 @@
 """Give Plasma's own RU/EN layouts a controller input delegate for this process."""
 import os
 import gzip
+import hashlib
+import io
 import json
 from pathlib import Path
 import re
 import sys
 import tempfile
+import zlib
 
 SYSTEM = Path("/usr/share/plasma/keyboard/layouts")
 DELEGATE = Path(__file__).resolve().with_name("DeckSelector.qml")
@@ -31,14 +34,21 @@ def trackpad_scale():
 
 
 def write_layout(path, body):
-    if not path.is_symlink() and path.is_file() and path.read_text() == body:
+    encoded = body.encode("utf-8")
+    if not path.is_symlink() and path.is_file() and path.read_bytes() == encoded:
         return
-    with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as file:
-        file.write(body)
-    os.replace(file.name, path)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as file:
+        temp = Path(file.name)
+        try:
+            file.write(encoded)
+            file.flush()
+            temp.replace(path)
+        finally:
+            temp.unlink(missing_ok=True)
 
 
 WORDS_HEADER = ".pragma library\n// Completion index with one-letter buckets\n"
+SPELLING_HEADER = ".pragma library\n// Spelling index with word ranks\n"
 NEXT_HEADER = ".pragma library\n// Next-word index with suffix contexts\n"
 # Only the small first-letter buckets use these everyday conversation choices.
 # The full two-letter buckets retain corpus order for longer prefixes and spelling.
@@ -51,21 +61,36 @@ FIRST_LETTER_PICKS = (
 ).split()
 
 
-def current_index(path, stamp, header):
-    if not path.is_file() or path.stat().st_mtime_ns != stamp:
+def cache_header(header, compressed):
+    # Published archives normalize every file timestamp. Identify the bytes
+    # used to build the index even when upgrading or restoring such archives.
+    return header + "// Source SHA-256: " + hashlib.sha256(compressed).hexdigest() + "\n"
+
+
+def write_index(path, header, body):
+    checksum = hashlib.sha256(body.encode("utf-8")).hexdigest()
+    write_layout(path, header + "// Index SHA-256: " + checksum + "\n" + body)
+
+
+def current_index(path, header):
+    if path.is_symlink() or not path.is_file():
         return False
     marker = header.encode()
     with path.open("rb") as stream:
-        return stream.read(len(marker)) == marker
+        if stream.read(len(marker)) != marker:
+            return False
+        checksum = stream.readline(96)
+        digest = hashlib.sha256(stream.read()).hexdigest().encode("ascii")
+        return checksum == b"// Index SHA-256: " + digest + b"\n"
 
 
 def write_predictions(index, model):
-    # An exact timestamp match also detects replacement by an older model.
     try:
-        stamp = model.stat().st_mtime_ns
-        if current_index(index, stamp, NEXT_HEADER):
+        compressed = model.read_bytes()
+        header = cache_header(NEXT_HEADER, compressed)
+        if current_index(index, header):
             return
-        with gzip.open(model, "rt", encoding="utf-8") as stream:
+        with gzip.open(io.BytesIO(compressed), "rt", encoding="utf-8") as stream:
             data = json.load(stream)
         if not isinstance(data, dict) or data.get("format") != 1:
             raise ValueError("unsupported prediction model")
@@ -75,39 +100,45 @@ def write_predictions(index, model):
             if not isinstance(table, dict):
                 raise ValueError(f"missing {key} predictions")
             source.append("var " + key + " = " + json.dumps(table, ensure_ascii=False, separators=(",", ":")))
-    except (OSError, EOFError, ValueError) as error:
+    except (OSError, EOFError, ValueError, zlib.error) as error:
         # The keyboard and its ordinary prefix completions remain usable.
         print(f"Next-word suggestions unavailable for {model.name}: {error}", file=sys.stderr)
         write_layout(index, NEXT_HEADER + "var bigram = {}\nvar trigram = {}\nvar suffix = {}\n")
         return
-    write_layout(index, NEXT_HEADER + "\n".join(source) + "\n")
-    os.utime(index, ns=(stamp, stamp))
+    write_index(index, header, "\n".join(source) + "\n")
 
 
 def write_completions(index, dictionary, spelling_index=None):
-    stamp = dictionary.stat().st_mtime_ns
-    spelling_current = spelling_index is None or (spelling_index.is_file()
-                                                   and spelling_index.stat().st_mtime_ns == stamp)
-    if spelling_current and current_index(index, stamp, WORDS_HEADER):
+    try:
+        compressed = dictionary.read_bytes()
+        header = cache_header(WORDS_HEADER, compressed)
+        spelling_header = cache_header(SPELLING_HEADER, compressed)
+        if current_index(index, header) and (spelling_index is None or current_index(spelling_index, spelling_header)):
+            return
+        buckets = {}
+        initial = {}
+        spelling = {}
+        with gzip.open(io.BytesIO(compressed), "rt", encoding="utf-8") as words:
+            for rank, line in enumerate(words, 1):
+                word = line.strip()
+                if not word:
+                    continue
+                buckets.setdefault(word[:2], []).append(word)
+                # A short frequency list supplies both literal suggestions and the
+                # Russian inflection engine. Avoid subtitle fragments beginning with
+                # a soft/hard sign or ы. Attested ы headwords are picked below.
+                if len(word) > 1 and word[0] not in "ьъы":
+                    first = initial.setdefault(word[0], [])
+                    if len(first) < 64:
+                        first.append(word)
+                if spelling_index is not None:
+                    spelling.setdefault(word[:2], {})[word[2:]] = rank
+    except (OSError, EOFError, UnicodeError, zlib.error) as error:
+        print(f"Word completions unavailable for {dictionary.name}: {error}", file=sys.stderr)
+        write_layout(index, WORDS_HEADER + "var words = {}\n")
+        if spelling_index is not None:
+            write_layout(spelling_index, SPELLING_HEADER + "var spelling = {}\n")
         return
-    buckets = {}
-    initial = {}
-    spelling = {}
-    with gzip.open(dictionary, "rt", encoding="utf-8") as words:
-        for rank, line in enumerate(words, 1):
-            word = line.strip()
-            if not word:
-                continue
-            buckets.setdefault(word[:2], []).append(word)
-            # A short frequency list supplies both literal suggestions and the
-            # Russian inflection engine. Avoid subtitle fragments beginning with
-            # a soft/hard sign or ы. Attested ы headwords are picked below.
-            if len(word) > 1 and word[0] not in "ьъы":
-                first = initial.setdefault(word[0], [])
-                if len(first) < 64:
-                    first.append(word)
-            if spelling_index is not None:
-                spelling.setdefault(word[:2], {})[word[2:]] = rank
     for word in reversed(FIRST_LETTER_PICKS):
         if word in buckets.get(word[:2], ()):
             first = initial.setdefault(word[0], [])
@@ -116,13 +147,11 @@ def write_completions(index, dictionary, spelling_index=None):
             first.insert(0, word)
             del first[64:]
     buckets.update(initial)
-    write_layout(index, WORDS_HEADER + "var words = " +
+    write_index(index, header, "var words = " +
                  json.dumps(buckets, ensure_ascii=False, separators=(",", ":")) + "\n")
-    os.utime(index, ns=(stamp, stamp))
     if spelling_index is not None:
-        write_layout(spelling_index, ".pragma library\nvar spelling = " +
+        write_index(spelling_index, spelling_header, "var spelling = " +
                      json.dumps(spelling, ensure_ascii=False, separators=(",", ":")) + "\n")
-        os.utime(spelling_index, ns=(stamp, stamp))
 
 
 def write_morphology(index, dictionary):
@@ -131,10 +160,11 @@ def write_morphology(index, dictionary):
         write_layout(index, empty)
         return
     try:
-        stamp = dictionary.stat().st_mtime_ns
-        if index.is_file() and index.stat().st_mtime_ns == stamp:
+        compressed = dictionary.read_bytes()
+        header = cache_header(".pragma library\n", compressed)
+        if current_index(index, header):
             return
-        with gzip.open(dictionary, "rt", encoding="utf-8") as stream:
+        with gzip.open(io.BytesIO(compressed), "rt", encoding="utf-8") as stream:
             data = json.load(stream)
         if not isinstance(data, dict) or data.get("format") != 1 or not isinstance(data.get("families"), list):
             raise ValueError("unsupported Russian morphology format")
@@ -151,14 +181,13 @@ def write_morphology(index, dictionary):
             raise ValueError("invalid Russian adjective and noun combinations")
         payload = json.dumps({"families": families, "byWord": by_word, "companions": companions},
                              ensure_ascii=False, separators=(",", ":"))
-    except (OSError, EOFError, TypeError, IndexError, ValueError) as error:
+    except (OSError, EOFError, TypeError, IndexError, ValueError, zlib.error) as error:
         print(f"Russian inflection suggestions unavailable: {error}", file=sys.stderr)
         write_layout(index, empty)
         return
     # A single JSON string avoids compiling hundreds of thousands of QML
     # JavaScript array and object literals when the Russian layout opens.
-    write_layout(index, ".pragma library\nvar model = JSON.parse(" + json.dumps(payload, ensure_ascii=False) + ")\n")
-    os.utime(index, ns=(stamp, stamp))
+    write_index(index, header, "var model = JSON.parse(" + json.dumps(payload, ensure_ascii=False) + ")\n")
 
 
 def add_alternate_keys(layout):

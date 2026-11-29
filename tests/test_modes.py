@@ -127,6 +127,25 @@ class Modes(unittest.TestCase):
         data["previous_method"] = "previous.desktop"
         self.assertFalse(setup.status(data)["setup_complete"])
 
+    def test_completed_install_can_repair_a_missing_shipped_runtime_file(self):
+        state = self.files(managed=True)
+        (setup.APP / "DeckSelector.qml").unlink()
+        self.assertTrue(setup.status(state)["can_switch"])
+        self.assertIn("DeckSelector.qml", setup.runtime_changes(state))
+        setup.UNIT.write_text("[Service]\nExecStart=/usr/bin/true\n")
+        self.assertFalse(setup.status(state)["can_switch"])
+
+    def test_replaced_profile_is_not_used_to_switch_modes(self):
+        state = self.files()
+        profile = setup.APP / "profile.py"
+        local = profile.with_name("other-profile.py")
+        profile.rename(local)
+        profile.symlink_to(local)
+        self.assertFalse(setup.status(state)["can_switch"])
+        with self.assertRaisesRegex(RuntimeError, "another installation"):
+            setup.switch_mode(state, "steam")
+        self.assertFalse(self.log)
+
     def test_partial_prepare_and_foreign_files(self):
         data = setup.load_manifest()
         data["files"][str(setup.APP/"bridge.py")] = "first-file"

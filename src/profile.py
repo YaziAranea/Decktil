@@ -410,12 +410,14 @@ def enter(event_at=None):
     if current != DESKTOP and not (current == STEAM_UI and osk_displaced(index, event_at, pinned)):
         raise RuntimeError("Steam Deck is not using its desktop configuration")
     expected = inherited_template(source)
-    refresh = not TEMPLATE.is_file() or TEMPLATE.read_text() != expected
+    previous = TEMPLATE.read_bytes().decode("utf-8") if TEMPLATE.is_file() else None
+    refresh = previous != expected
+    replaced = False
     fd = None
     try:
         if refresh:
             atomic_text(TEMPLATE, expected)
-            atomic_text(TEMPLATE_DIGEST, hashlib.sha256(expected.encode()).hexdigest())
+            replaced = True
             fd = watch_refresh()
         state = {"index": index, "pid": pid}
         atomic_text(STATE, json.dumps(state))
@@ -424,11 +426,19 @@ def enter(event_at=None):
             raise RuntimeError("Steam did not activate the Deck keyboard configuration")
         if fd is not None and not template_was_read(fd):
             raise RuntimeError("Steam did not reload the updated Deck keyboard configuration")
-    except BaseException:
-        release()
         if refresh:
-            # Require another verified reload before accepting a later attempt.
-            TEMPLATE.unlink(missing_ok=True)
+            atomic_text(TEMPLATE_DIGEST, hashlib.sha256(expected.encode()).hexdigest())
+    except BaseException:
+        try:
+            release()
+        finally:
+            # The next attempt must verify a fresh reload. Restore only the
+            # version this attempt wrote, including the previous line endings.
+            if replaced and TEMPLATE.is_file() and TEMPLATE.read_bytes() == expected.encode():
+                if previous is None:
+                    TEMPLATE.unlink()
+                else:
+                    atomic_text(TEMPLATE, previous)
         raise
     finally:
         if fd is not None:

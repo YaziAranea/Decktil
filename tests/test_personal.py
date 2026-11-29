@@ -56,6 +56,14 @@ class PersonalDictionary(unittest.TestCase):
         self.assertEqual(personal.suggestions("ru", "", "", "fl"), [])
         self.assertEqual(personal.suggestions("en", "", "", "fl%"), [])
 
+    def test_compound_prefix_can_end_with_a_hyphen(self):
+        personal.set_enabled(True)
+        token = personal.session()
+        for lang, word, prefix in (("ru", "веб-хук", "веб-"), ("en", "plug-in", "plug-")):
+            personal.learn(token, lang, "", "", word)
+            self.assertEqual(personal.suggestions(lang, "", "", prefix), [word])
+            self.assertEqual(personal.suggestions(lang, "", "", prefix+"-"), [])
+
     def test_new_terms_win_frequency_ties_without_displacing_regular_words(self):
         personal.set_enabled(True)
         token = personal.session()

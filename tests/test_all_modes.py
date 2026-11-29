@@ -150,6 +150,28 @@ class AllModes(unittest.TestCase):
             self.assertEqual(bridge.read_bytes(), b"new bridge")
             self.assertTrue(setup.load_manifest()["enabled"])
 
+    def test_rollback_keeps_a_file_edited_after_the_upgrade_wrote_it(self):
+        package = self.root / "package"
+        (package / "src").mkdir(parents=True)
+        (package / "src/bridge.py").write_bytes(b"new bridge")
+        setup.APP.mkdir()
+        bridge = setup.APP / "bridge.py"
+        bridge.write_bytes(b"previous bridge")
+        original = {"files": {str(bridge): setup.digest(bridge.read_bytes())}, "enabled": True}
+        setup.record(original)
+
+        def external_edit_then_fail(*args):
+            bridge.write_bytes(b"concurrent local edit")
+            raise RuntimeError("simulated failure")
+
+        with patch.multiple(setup, PACKAGE=package, RUNTIME_FILES=("bridge.py",)), \
+                patch.object(setup, "installation", return_value=("managed", True, None)), \
+                patch.object(self.fullscreen, "install_files", side_effect=external_edit_then_fail):
+            with self.assertRaisesRegex(RuntimeError, "simulated"):
+                setup.switch_all(setup.load_manifest(), "plasma")
+        self.assertEqual(bridge.read_bytes(), b"concurrent local edit")
+        self.assertEqual(setup.load_manifest(), original)
+
     def test_managed_runtime_conflict_does_not_overwrite_user_changes(self):
         setup.APP.mkdir()
         file = setup.APP / "bridge.py"

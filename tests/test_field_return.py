@@ -27,11 +27,12 @@ class FieldReturnTests(unittest.TestCase):
         self.observer.reopen = Mock(return_value=True)
         self.idle = self.enterContext(patch.object(field_return.GLib, "idle_add"))
 
-    def test_empty_check_reads_only_owner_and_count_and_rejects_passwords(self):
+    def test_empty_check_confirms_the_composer_marker_without_reading_text(self):
         app, other, entry = (":1.3", "/app"), (":1.4", "/other"), (":1.3", "/edit")
         counts = []
         role = field_return.Atspi.Role.ENTRY
         found = [entry]
+        attributes = {"class": "ProseMirror ProseMirror-focused"}
 
         def call(node, interface, method, signature="", args=()):
             if node[0] == "org.a11y.atspi.Registry":
@@ -45,6 +46,8 @@ class FieldReturnTests(unittest.TestCase):
                 return found
             if node == entry and method == "GetRole":
                 return role
+            if node == entry and method == "GetAttributes":
+                return attributes
             if node == entry and method == "Get":
                 self.assertEqual(args, ("org.a11y.atspi.Text", "CharacterCount"))
                 counts.append(1)
@@ -57,23 +60,26 @@ class FieldReturnTests(unittest.TestCase):
             count = 1
             self.assertFalse(field_return.focused_editor_empty(15, False))
             self.assertTrue(field_return.focused_editor_empty(15, True))
+            attributes.clear()
+            self.assertFalse(field_return.focused_editor_empty(15, True))
             count = 2
             self.assertFalse(field_return.focused_editor_empty(15, True))
             role = field_return.Atspi.Role.PASSWORD_TEXT
             with self.assertRaises(ValueError):
                 field_return.focused_editor_empty(15, True)
             found.clear()
-            self.assertFalse(field_return.focused_editor_empty(15, False))
-            self.assertTrue(field_return.focused_editor_empty(15, True))
-        self.assertEqual(len(counts), 4)
+            with self.assertRaises(ValueError):
+                field_return.focused_editor_empty(15, True)
+        self.assertEqual(len(counts), 5)
         with patch.object(field_return, "accessibility_calls", return_value=nullcontext(None)):
             self.assertFalse(field_return.focused_editor_empty(15, False))
             self.assertTrue(field_return.focused_editor_empty(15, True))
 
-    def test_codex_marker_fallback_applies_only_to_missing_accessibility(self):
+    def test_lost_accessibility_peer_or_focus_never_confirms_empty(self):
         finished = Mock()
         with patch.object(field_return, "Thread") as worker:
-            for error, marker, expected in ((field_return.dbus.DBusException(), True, True),
+            for error, marker, expected in ((field_return.dbus.DBusException(), True, False),
+                                            (TimeoutError(), True, False),
                                             (TimeoutError(), False, False),
                                             (ValueError(), True, False)):
                 with patch.object(field_return, "focused_editor_empty", side_effect=error):

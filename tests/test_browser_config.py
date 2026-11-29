@@ -37,6 +37,14 @@ class Chrome(unittest.TestCase):
         self.assertEqual(chrome.read(self.flags), "# a comment\n--guest")
         self.assertFalse(self.log.exists())
 
+    def test_only_unset_mask_keeps_its_position_and_original_line_endings(self):
+        original = "[Context]\r\nunset-environment=GTK_A11Y;\r\nfilesystems=home;"
+        chrome.write(self.env, original)
+        chrome.configure("on", self.log)
+        self.assertEqual(chrome.status(self.log)["chrome_accessibility"], "on")
+        chrome.configure("off", self.log)
+        self.assertEqual(chrome.read(self.env), original)
+
     def test_preserves_old_flags_and_later_user_edits(self):
         chrome.write(self.flags, chrome.FLAG + " --guest\n")
         chrome.configure("on", self.log)
@@ -92,7 +100,10 @@ class ManualUpgrade(unittest.TestCase):
                                                               "chord.py": {setup.digest(old)}}))
         self.enterContext(patch.object(setup, "OLD_PROFILE_BLOCK", setup.digest(block)))
         self.profile = self.app / "profile.py"
-        self.profile.write_bytes(b"KEYBOARD = 0x90000002\n" + block + b"def watch_refresh():\n    pass\n")
+        activation = b"    expected = inherited_template(source)\n    legacy_activation()\n"
+        self.enterContext(patch.dict(setup.OLD_PROFILE_ACTIVATION, {False: setup.digest(activation)}))
+        self.profile.write_bytes(b"KEYBOARD = 0x90000002\n" + block + b"def watch_refresh():\n    pass\n"
+                                 + b"def enter():\n" + activation + b"\n\ndef main():\n    pass\n")
         for name in setup.MANUAL_BASELINES:
             if name not in ("bridge.py", "chord.py", "field_return.py", "browser-field-return.js"):
                 path = self.app / name
@@ -107,8 +118,17 @@ class ManualUpgrade(unittest.TestCase):
         for name, (_, data) in updates.items():
             (self.app / name).write_bytes(data)
         self.assertIn(b"KEYBOARD = 0x90000002", self.profile.read_bytes())
+        self.assertIn(b"previous = TEMPLATE.read_bytes()", self.profile.read_bytes())
+        self.assertNotIn(b"TEMPLATE_DIGEST", self.profile.read_bytes())
         self.assertEqual((self.app / "keyboard.py").read_bytes(), (setup.PACKAGE / "src/keyboard.py").read_bytes())
         self.assertEqual(setup.manual_runtime_updates(), {})
+
+    def test_custom_activation_code_blocks_manual_migration(self):
+        original = self.profile.read_bytes().replace(b"legacy_activation()", b"custom_activation()")
+        self.profile.write_bytes(original)
+        with self.assertRaisesRegex(RuntimeError, "modified file"):
+            setup.manual_runtime_updates()
+        self.assertEqual(self.profile.read_bytes(), original)
 
     def test_changed_manual_keyboard_is_preserved(self):
         launcher = self.app / "keyboard.py"

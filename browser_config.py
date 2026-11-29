@@ -145,7 +145,9 @@ def plan(original, flags, metadata):
     unset = value(raw_line(text, "Context", "unset-environment")).split(";")
     if any(key in unset for key in ENV):
         remaining = [key for key in unset if key not in ENV]
-        change("Context", "unset-environment", ";".join(remaining) if any(remaining) else None)
+        # Keep the empty key in its original position so restoring the
+        # last mask preserves adjacent user lines and their line endings.
+        change("Context", "unset-environment", ";".join(remaining) if any(remaining) else "")
     kind = flag_state(flags)
     if kind == "conflict":
         raise RuntimeError("Chrome has a conflicting renderer accessibility flag in chrome-flags.conf")

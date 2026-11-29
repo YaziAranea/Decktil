@@ -152,8 +152,8 @@ def suggestions(locale, prev2, prev1, prefix):
     if lang not in WORD or not path.is_file():
         return []
     prefix = prefix.lower().replace("’", "'")
-    if prefix and (len(prefix) > 32 or not _word(prefix, lang)
-                   and not (lang == "en" and prefix.endswith("'") and _word(prefix[:-1], lang))):
+    partial = prefix[:-1] if prefix.endswith("-") or (lang == "en" and prefix.endswith("'")) else prefix
+    if prefix and (len(prefix) > 32 or not _word(partial, lang)):
         return []
     prev1 = _word(prev1, lang)
     prev2 = _word(prev2, lang) if prev1 else ""

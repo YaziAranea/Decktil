@@ -79,6 +79,7 @@ def focused_entry(call, pid):
     rule = ([state & 0xffffffff, state >> 32], 1, {}, 1, [0, 0, 0, 0], 1, [], 1, False)
     apps = call(("org.a11y.atspi.Registry", ROOT), ACCESSIBLE, "GetChildren")
     field = None
+    registered = False
     for app in apps:
         if not app[0].startswith(":"):
             continue
@@ -86,6 +87,7 @@ def focused_entry(call, pid):
                          "GetConnectionUnixProcessID", "s", (app[0],)))
         if not same_browser(pid, owner):
             continue
+        registered = True
         found = call(app, "org.a11y.atspi.Collection", "GetMatches", "(aiia{ss}iaiiasib)uib",
                      (rule, 1, 2, True))
         if not found:
@@ -95,6 +97,8 @@ def focused_entry(call, pid):
         field = tuple(found[0])
         if int(call(field, ACCESSIBLE, "GetRole")) not in (Atspi.Role.ENTRY, Atspi.Role.TEXT):
             raise ValueError("Unsupported focused field")
+    if registered and field is None:
+        raise ValueError("Registered application has no focused editable field")
     return field
 
 
@@ -120,18 +124,21 @@ def focused_editor_empty(pid, codex_marker):
             return codex_marker
         count = int(call(entry, "org.freedesktop.DBus.Properties", "Get", "ss",
                          ("org.a11y.atspi.Text", "CharacterCount")))
-        return (count == 0 or (count == 1 and codex_marker)) and focused_entry(call, pid) == entry
+        if count == 1 and codex_marker:
+            attributes = call(entry, ACCESSIBLE, "GetAttributes")
+            if "ProseMirror" not in str(attributes.get("class", "")).split():
+                return False
+        elif count != 0:
+            return False
+        return focused_entry(call, pid) == entry
 
 
 def check_empty_async(pid, codex_marker, done):
     def lookup():
         try:
             empty = focused_editor_empty(pid, codex_marker)
-        except (dbus.DBusException, OSError):
-            # An unavailable accessibility peer supplies no independent evidence.
-            # The marker argument is already bound to a KWin-identified Codex window.
-            empty = codex_marker
-        except (ValueError, TypeError, IndexError):
+        except (dbus.DBusException, OSError, ValueError, TypeError, IndexError):
+            # A peer that disappears mid-query cannot confirm the original field.
             empty = False
         GLib.idle_add(done, empty)
     Thread(target=lookup, daemon=True).start()

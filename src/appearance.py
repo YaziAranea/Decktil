@@ -89,11 +89,14 @@ def _validated(config):
     return result
 
 
-def load():
-    config = _read(_path())
+def _active_palette(config):
     with suppress(KeyError, ValueError):
         return _validated(config["Appearance"])
     return _validated({"preset": "default"})
+
+
+def load():
+    return _active_palette(_read(_path()))
 
 
 def load_custom():
@@ -110,8 +113,11 @@ def number_row_visible():
         return True
 
 
-def save(config, *, number_row=None):
-    selected = _validated(config)
+_KEEP_PALETTE = object()
+
+
+def save(config=_KEEP_PALETTE, *, number_row=None):
+    selected = _validated(config) if config is not _KEEP_PALETTE else None
     path = _path()
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     # Managers in different install locations share this file. Preserve the most recent
@@ -123,9 +129,12 @@ def save(config, *, number_row=None):
             if not settings.has_section("Layout"):
                 settings.add_section("Layout")
             settings.set("Layout", "numberRow", "true" if number_row else "false")
-        settings["Appearance"] = selected
-        if selected["preset"] == "custom":
-            settings["Custom"] = selected
+        if selected is None:
+            selected = _active_palette(settings)
+        else:
+            settings["Appearance"] = selected
+            if selected["preset"] == "custom":
+                settings["Custom"] = selected
         with tempfile.NamedTemporaryFile("w", dir=path.parent, encoding="utf-8", delete=False) as file:
             temporary = Path(file.name)
             try:

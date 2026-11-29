@@ -38,9 +38,9 @@ function canonical(word) {
 }
 
 function validWord(word, russian, partial) {
+    const value = partial ? word.replace(russian ? /-$/ : /['’-]$/, "") : word
     if (russian)
-        return /^[а-яё]+(?:-[а-яё]+)*$/i.test(word)
-    const value = partial ? word.replace(/['’]$/, "") : word
+        return /^[а-яё]+(?:-[а-яё]+)*$/i.test(value)
     return /^[a-z]+(?:['’\-][a-z]+)*$/i.test(value)
 }
 
@@ -100,7 +100,8 @@ function afterSentence(text, pos, russian) {
 function context(text, pos, locale) {
     const russian = locale.startsWith("ru")
     if ((!russian && !locale.startsWith("en")) || pos <= 0 || pos > text.length
-        || !boundary(text.charAt(pos)))
+        || !boundary(text.charAt(pos))
+        || (text.charAt(pos) === "." && wordChar(text.charAt(pos + 1))))
         return null
     let start = pos
     while (start > 0 && pos - start < 64 && wordChar(text.charAt(start - 1)))

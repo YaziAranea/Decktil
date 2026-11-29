@@ -114,6 +114,37 @@ class ProfileRecovery(unittest.TestCase):
         ]
         return [f"[2026-01-01 00:00:01] {line}" for line in reversed(lines)]
 
+    def test_unreadable_template_is_left_in_place_before_starting_activation(self):
+        self.template.write_bytes(b"invalid UTF-8 \xff")
+        self.enterContext(patch.object(profile, "active_app", return_value=profile.DESKTOP))
+        self.enterContext(patch.object(profile, "wait_for", return_value=False))
+        with self.assertRaises(UnicodeError):
+            profile.enter()
+        self.assertEqual(self.template.read_bytes(), b"invalid UTF-8 \xff")
+        self.force.assert_not_called()
+
+    def test_failed_activation_restores_previous_template_and_digest_for_retry(self):
+        previous = b'"previous"\r\n'
+        self.template.write_bytes(previous)
+        digest_file = self.root / "template.sha256"
+        previous_digest = hashlib.sha256(previous).hexdigest()
+        digest_file.write_text(previous_digest)
+        self.enterContext(patch.object(profile, "TEMPLATE_DIGEST", digest_file))
+        self.enterContext(patch.object(profile, "active_app", return_value=profile.DESKTOP))
+        self.enterContext(patch.object(profile, "wait_for", return_value=False))
+        with self.assertRaisesRegex(RuntimeError, "did not activate"):
+            profile.enter()
+        self.assertEqual(self.template.read_bytes(), previous)
+        self.assertEqual(digest_file.read_text(), previous_digest)
+        self.assertFalse(self.state.exists())
+        self.force.reset_mock()
+        with patch.object(profile, "wait_for", return_value=True), \
+                patch.object(profile, "valid", return_value=True), \
+                patch.object(profile, "template_was_read", return_value=True):
+            profile.enter()
+        self.force.assert_called_once_with(profile.KEYBOARD)
+        self.assertEqual(digest_file.read_text(), hashlib.sha256(b"layout").hexdigest())
+
     def test_fresh_desktop_enter_and_reassert_existing_pin(self):
         for owned in (False, True):
             with self.subTest(owned=owned):

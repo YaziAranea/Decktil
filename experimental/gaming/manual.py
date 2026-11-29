@@ -133,6 +133,19 @@ class ManualPilot(Pilot):
             return
         super().event(message, now)
 
+    def completion_field_matches(self, field):
+        # The regular output guard binds to the Steam window. A candidate
+        # belongs to a specific field inside it, which may have changed since
+        # the last background sample. Only candidate acceptance needs this read.
+        owner, key = field
+        if key[0] == "atspi":
+            from accessible_inline import AccessibleInlineState
+            state = AccessibleInlineState().sample(owner)
+        else:
+            from inline_state import sample
+            state = sample(owner)
+        return state == ("editor", key)
+
     def pause_for_native(self, now):
         if self.words.text:
             self.cover_words = (self.words.field, self.words.text)

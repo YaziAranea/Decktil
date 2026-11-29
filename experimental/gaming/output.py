@@ -127,5 +127,5 @@ class GamescopeOutput:
     def action(self, name, guard):
         code = ACTIONS[name]
         if code >= 6 and self.version < 2:
-            raise ValueError("Vertical navigation requires Gamescope input method version 2")
+            raise UnmappedKey("Vertical navigation requires Gamescope input method version 2")
         return self._commit(3, WORD.pack(code), guard)

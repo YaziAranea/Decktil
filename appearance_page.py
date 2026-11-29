@@ -81,7 +81,7 @@ def paint_gradient(cr, palette, part, x, y, w, h, radius):
 
 
 class AppearancePage(Gtk.Box):
-    def __init__(self, lang, draft, custom, back):
+    def __init__(self, lang, draft, custom, back, *, number_row=None):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         self.lang = lang
         self.draft = draft
@@ -111,7 +111,7 @@ class AppearancePage(Gtk.Box):
         self.add(self.preview)
         self.saved_number_row = appearance.number_row_visible()
         self.number_row = Gtk.CheckButton.new_with_label(self.t("number_row"))
-        self.number_row.set_active(self.saved_number_row)
+        self.number_row.set_active(self.saved_number_row if number_row is None else number_row)
         self.number_row.connect("toggled", lambda *_: self.sync())
         self.add(self.number_row)
 
@@ -229,13 +229,17 @@ class AppearancePage(Gtk.Box):
     def commit(self, *_):
         try:
             show = self.number_row.get_active()
-            self.saved = appearance.save(self.draft, number_row=show if show != self.saved_number_row else None)
-            self.saved_number_row = show
+            if self.draft == self.saved:
+                self.saved = appearance.save(number_row=show)
+            else:
+                self.saved = appearance.save(self.draft, number_row=show if show != self.saved_number_row else None)
+            self.saved_number_row = appearance.number_row_visible()
         except (OSError, ValueError) as error:
             self.message.set_text(f"{self.t('save_error')} — {error}")
             self.message.show()
             return
         self.draft.update(self.saved)
+        self.number_row.set_active(self.saved_number_row)
         self.sync()
         self.apply.set_label(self.t("saved"))
 

@@ -1,5 +1,6 @@
+import subprocess
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from manual import GamingSession, ManualPilot
 from session import Pilot
@@ -52,6 +53,52 @@ class ManualTests(unittest.TestCase):
         self.chord(p, 1)
         self.assertIsNone(p.target)
         self.assertEqual(self.sent[-1], {'op':'hide'})
+
+    def test_mapping_timeout_releases_pending_cover_and_allows_next_open(self):
+        from evdev_output import _verify_codes
+        layout = Mock()
+        layout.locale.return_value = 'en_US'
+        self.manual.layout_factory = lambda guard: layout
+        self.manual.event({'op': 'ready', 'xid': 52}, 0)
+        self.manual.output = lambda owner: _verify_codes(':fixture')
+        with patch('evdev_output.subprocess.run',
+                   side_effect=subprocess.TimeoutExpired('xkbcomp', 2)):
+            self.assertFalse(self.manual.open_for(407, 1, covering_inline=False))
+        layout.close.assert_called_once()
+        self.assertIsNone(self.manual.target)
+        self.manual.output = lambda owner: self.output
+        self.assertTrue(self.manual.open_for(407, 2))
+
+    def test_changed_field_in_same_window_cannot_receive_previous_suggestion(self):
+        panel = self.manual
+        panel.event({'op': 'ready', 'xid': 52}, 0)
+        self.assertTrue(panel.open_for(407, 1))
+        panel.event({'op': 'shown', 'token': panel.token}, 1.1)
+        original = ('page', 123, 'search', (1,))
+        panel.observed_editor = lambda now: (407, original)
+        panel.event({'op': 'text', 'text': 'hel', 'token': panel.token}, 1.2)
+        pick = {'op': 'suggestion', 'word': 'hello', 'prefix': 'hel',
+                'revision': panel.words.revision, 'token': panel.token}
+        with patch('inline_state.sample', return_value=('editor', ('page', 123, 'search', (2,)))):
+            panel.event(pick, 1.3)
+        self.assertEqual(self.output.received, ['hel'])
+        self.assertEqual(panel.words.text, '')
+        self.assertTrue(panel.visible)
+        panel.event({'op': 'text', 'text': 'hel', 'token': panel.token}, 1.4)
+        with patch('inline_state.sample', return_value=('editor', original)):
+            panel.event(dict(pick, revision=panel.words.revision), 1.5)
+        self.assertEqual(self.output.received, ['hel', 'hel', 'lo '])
+
+    def test_accessibility_completion_requires_its_exact_focused_entry(self):
+        key = ('atspi', 407, 200, ':1.42', '/doc', '/input')
+        expected = (407, key)
+        with patch('accessible_inline.AccessibleInlineState.sample') as sample:
+            for state in (None, ('other', None), ('inline', key), ('editor', (*key[:-1], '/other'))):
+                sample.return_value = state
+                self.assertFalse(self.manual.completion_field_matches(expected))
+            sample.return_value = ('editor', key)
+            self.assertTrue(self.manual.completion_field_matches(expected))
+            sample.assert_called_with(407)
 
     def test_different_focus_native_keyboard_and_foreign_request_veto_before_show(self):
         for change in ('focus','window','external-request'):
