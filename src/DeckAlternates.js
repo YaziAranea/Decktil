@@ -11,7 +11,7 @@ var russianTop = "йцукенгшщз"
 // Each letter has a stationary hold choice. Adjacent keys carry matching
 // brackets, comparisons and quotation marks for typing with two thumbs.
 var preferred = {
-    ".": "?!…:;",
+    ".": ",?!…:;",
     "й": "`~", "ц": "@", "у": "#№", "к": "$€£¥", "е": "ё",
     "н": "^↑↓", "г": "_-", "ш": "[{(", "щ": "]})", "з": "=≠≈", "х": "×*+=",
     "ф": "&§", "ы": "%‰", "в": "\\|", "а": "*×", "п": "+±", "р": "₽$€£",

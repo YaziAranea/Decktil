@@ -656,7 +656,8 @@ def runtime_changes(state):
 MANUAL_BASELINES = {
     "DeckNumberRow.qml": {None, "e70cac3a1fdc49edfcc6740d0e81006100ebccede89540d45c21f8dc1ac72724"},
     "DeckAlternates.js": {None, "1fa3d4067c4c93d11255b25113fdc5c266c528233267e01653f00e3882a83ed2",
-                          "241846936a61e9acbc4878c09606003851de772bbdbba3134c845fafb789ffc1"},
+                          "241846936a61e9acbc4878c09606003851de772bbdbba3134c845fafb789ffc1",
+                          "f5e48bae5358daf1d5e6a6597069dc3ab69af2c804f0eb997896f21232c50914"},
     "DeckKeyHint.qml": {None, "b4e707c3b95cb95bd654ca2a516accac1557efdf67edcd248c85523760dd56a5"},
     "bridge.py": {"0d8e428f0a274678b19f3380c41b5d6512823b09771e61adbd6fa8bef8be023f",
                   "ae15a10f82cb2bc43100fee0ceea2dc840225293b5a3a09fcfe25cb77baeaa76",
