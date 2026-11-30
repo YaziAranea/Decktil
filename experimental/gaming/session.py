@@ -12,7 +12,7 @@ import time
 from gi.repository import GLib, GLibUnix
 
 from controller import ChordEdge, DeckFrames, STEAM_UI, SteamLog, StockGate, deck_device, valid_report
-from output import ACTIONS, GamescopeOutput, UnmappedKey
+from output import PANEL_ACTIONS, GamescopeOutput, UnmappedKey
 from overlay import available
 from typed_context import TypedContext
 
@@ -331,9 +331,12 @@ class Pilot:
             elif op == 'text' and isinstance(message.get('text'), str):
                 value = message['text']
                 sent = self.sink.text(value, same_editor)
-            elif op == 'action' and message.get('action') in ACTIONS:
+            elif op == 'action' and message.get('action') in PANEL_ACTIONS:
                 action = message['action']
-                sent = self.sink.action(action, same_editor)
+                if action == 'paste':
+                    sent = self.sink.paste(getattr(self.target, 'xid', self.target), same_editor)
+                else:
+                    sent = self.sink.action(action, same_editor)
             else:
                 return
         except UnmappedKey:

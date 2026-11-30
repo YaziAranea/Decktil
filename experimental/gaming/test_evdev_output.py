@@ -15,6 +15,8 @@ class MappingTests(unittest.TestCase):
 
     @staticmethod
     def symbol(display, code, state):
+        if code == E.KEY_INSERT:
+            return 0xff63, 0
         if code == E.KEY_LEFTSHIFT:
             return 0xffe1, 0
         if code == E.KEY_RIGHTALT:
@@ -44,6 +46,12 @@ class MappingTests(unittest.TestCase):
                          {"@": (E.KEY_RIGHTALT, E.KEY_Q),
                           "€": (E.KEY_LEFTSHIFT, E.KEY_RIGHTALT, E.KEY_Q)})
 
+    def test_paste_shortcut_in_english_and_russian_with_caps_lock(self):
+        for base in (0, 2, 1 << 13, (1 << 13) | 2):
+            with self.subTest(base=base):
+                self.assertEqual(output._strokes(None, {"paste"}, base),
+                                 {"paste": (E.KEY_LEFTSHIFT, E.KEY_INSERT)})
+
     def test_held_control_blocks_typing(self):
         def control(display, device, result):
             result._obj.base_mods = result._obj.mods = 4
@@ -65,10 +73,10 @@ class FocusTests(unittest.TestCase):
             side_effect=lambda _, window: {23: 22, 22: 17, 17: 2}.get(window, 0)))
 
     def test_owner_and_nested_chromium_field(self):
-        self.assertTrue(output._focused(None, 17))
+        self.assertEqual(output._focused(None, 17), self.actual)
         self.assertEqual([call.args[1] for call in self.parent.call_args_list], [23, 22])
         self.actual = 17
-        self.assertTrue(output._focused(None, 17))
+        self.assertEqual(output._focused(None, 17), self.actual)
 
     def test_other_window_root_missing_window_and_pointer_focus_are_rejected(self):
         self.assertFalse(output._focused(None, 21))
@@ -99,6 +107,37 @@ class RegistrationTests(unittest.TestCase):
         device.return_value.close.assert_called_once()
 
 
+class GamescopePasteTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.dict(output.os.environ, {"DISPLAY": ":fixture"}))
+        self.enterContext(patch.object(output, "_display", return_value=contextlib.nullcontext(None)))
+        self.enterContext(patch.object(output, "_current", return_value=1 << 13))
+        self.enterContext(patch.object(output, "_keycode", return_value=118))
+        self.enterContext(patch.object(output, "_symbol", return_value=(0xff63, 0)))
+        self.focused = self.enterContext(patch.object(output, "_focused", return_value=23))
+        self.enterContext(patch.object(output, "_root", return_value=2))
+        self.enterContext(patch.object(output, "_connection", return_value=9))
+        self.send = self.enterContext(patch.object(output, "_send_event", return_value=5))
+        self.enterContext(patch.object(output, "_request_check", return_value=None))
+
+    def test_targeted_press_and_release_include_shift_and_the_group(self):
+        self.assertTrue(output.paste_to_xwindow(17, lambda: True))
+        self.focused.assert_called_once_with(None, 17)
+        for call, event_type, mask in zip(self.send.call_args_list, (2, 3), (1, 2), strict=True):
+            connection, _, target, selected, wire = call.args
+            self.assertEqual((connection, target, selected), (9, 23, mask))
+            event = output._KEY_EVENT.unpack(wire)
+            self.assertEqual((event[0], event[1], event[4], event[5], event[11]),
+                             (event_type, 118, 2, 23, (1 << 13) | 1))
+
+    def test_focus_changed_or_missing_child_cannot_receive_paste(self):
+        guard = Mock(side_effect=[True, False])
+        self.assertFalse(output.paste_to_xwindow(17, guard))
+        self.focused.return_value = False
+        self.assertFalse(output.paste_to_xwindow(17, lambda: True))
+        self.send.assert_not_called()
+
+
 class DeliveryTests(unittest.TestCase):
     def setUp(self):
         self.sink = output.EvdevOutput.__new__(output.EvdevOutput)
@@ -125,6 +164,18 @@ class DeliveryTests(unittest.TestCase):
             self.sink.text("qй", lambda: True)
         self.strokes.assert_called_once_with(None, {"q", "й"}, 0)
         self.device.write.assert_not_called()
+
+    def test_paste_requires_the_original_focused_window_and_releases_shift(self):
+        self.strokes.return_value = {"paste": (E.KEY_LEFTSHIFT, E.KEY_INSERT)}
+        self.assertFalse(self.sink.paste(17, lambda: False))
+        self.focused.return_value = False
+        self.assertFalse(self.sink.paste(17, lambda: True))
+        self.device.write.assert_not_called()
+        self.focused.return_value = True
+        self.assertTrue(self.sink.paste(17, lambda: True))
+        self.assertEqual([call.args for call in self.device.write.call_args_list], [
+            (E.EV_KEY, E.KEY_LEFTSHIFT, 1), (E.EV_KEY, E.KEY_INSERT, 1),
+            (E.EV_KEY, E.KEY_INSERT, 0), (E.EV_KEY, E.KEY_LEFTSHIFT, 0)])
 
     def test_modifier_release_on_failed_key_down(self):
         self.device.write.side_effect = [None, OSError("write failed"), None]

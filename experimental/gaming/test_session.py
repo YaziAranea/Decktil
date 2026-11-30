@@ -1,5 +1,5 @@
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from output import GamescopeOutput
 
@@ -93,6 +93,38 @@ class SessionTests(unittest.TestCase):
         self.assertTrue(self.out.closed)
         self.assertEqual(self.panel[-1], {'op': 'hide'})
         self.assertEqual(self.steam, ['close'])
+
+    def test_paste_is_a_single_shortcut_for_the_current_show_and_editor(self):
+        self.handoff()
+        wire = object.__new__(GamescopeOutput)
+        wire._socket = Mock()
+        wire._last_commit = 0.
+        self.p.sink = wire
+        deliveries = []
+        def deliver(owner, guard):
+            if not guard():
+                return False
+            deliveries.append(owner)
+            return True
+        with patch('evdev_output.paste_to_xwindow', side_effect=deliver):
+            self.p.event({'op': 'action', 'action': 'paste', 'token': 0}, .23)
+            self.assertFalse(deliveries)
+            self.p.event({'op': 'action', 'action': 'paste', 'token': 1}, .24)
+            self.focus.current = 'other window'
+            self.p.event({'op': 'action', 'action': 'paste', 'token': 1}, .25)
+            self.assertEqual(deliveries, ['original'])
+        wire._socket.sendall.assert_not_called()
+        self.assertFalse(self.p.visible)
+
+    def test_paste_after_ime_text_waits_for_normal_map_and_rechecks_focus(self):
+        wire = object.__new__(GamescopeOutput)
+        wire._last_commit = 1.
+        guard = Mock(return_value=True)
+        def moved(_):
+            guard.return_value = False
+        with patch('output.time.monotonic', return_value=1.01), patch('output.time.sleep', side_effect=moved) as wait:
+            self.assertFalse(wire.paste(43, guard))
+            self.assertAlmostEqual(wait.call_args.args[0], .12)
 
     def test_unknown_popup_never_receives_a_close_request(self):
         self.chord()

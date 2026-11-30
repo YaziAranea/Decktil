@@ -97,6 +97,16 @@ class WordCompletionTests(unittest.TestCase):
                 self.assertEqual(self.pilot.words.text, "")
                 self.assertFalse(any(m["op"] == "personalEdit" for m in self.messages))
 
+    def test_paste_discards_preceding_suffix_and_pending_learning(self):
+        self.output.paste = lambda owner, guard: owner == self.focus.current and guard()
+        self.event("text", text="a", generation="test")
+        self.assertTrue(self.pilot.pending_learning)
+        self.event("action", action="paste", generation="test")
+        self.assertEqual(self.pilot.words.text, "")
+        self.assertEqual(self.pilot.pending_learning, [])
+        self.pilot.confirm_learning((self.focus.current, self.key), 2)
+        self.assertFalse(any(m["op"] == "personalEdit" for m in self.messages))
+
     def test_stale_partial_prefix_cannot_change_a_word(self):
         self.event('text', text='shell')
         revision = self.pilot.words.revision

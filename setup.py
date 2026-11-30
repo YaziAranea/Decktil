@@ -35,10 +35,10 @@ UNIT = CONFIG/"systemd/user"/UNIT_NAME
 ROOT = Path.home()/".steam/steam"
 TEMPLATE = ROOT/"controller_base/templates/deck_plasma_keyboard.vdf"
 ABSENT = "__deck_plasma_unset__"
-RUNTIME_FILES = ("bridge.py", "chord.py", "profile.py", "keyboard.py", "haptics.py", "personal.py",
+RUNTIME_FILES = ("bridge.py", "clipboard_text.py", "chord.py", "profile.py", "keyboard.py", "haptics.py", "personal.py",
                  "popup.py", "suppress-steam-osk.js", "field_return.py", "browser-field-return.js", "DeckSelector.qml", "DeckWordRow.qml", "DeckGameWordRow.qml",
                  "appearance.py", "DeckAppearance.qml", "DeckPalette.qml", "DeckAlternates.js", "DeckHold.qml", "DeckKeyHint.qml",
-                 "DeckPrediction.js", "DeckGrammar.js", "DeckLearning.js", "DeckPersonal.qml", "DeckNumberRow.qml",
+                 "DeckPrediction.js", "DeckGrammar.js", "DeckLearning.js", "DeckPersonal.qml", "DeckNumberRow.qml", "DeckPasteKey.qml",
                  "words/ru.txt.gz", "words/en.txt.gz", "words/ru-morph.json.gz",
                  "words/ru-next.json.gz", "words/en-next.json.gz", "words/NOTICE.md")
 
@@ -534,14 +534,22 @@ def restore_snapshot(previous):
 
 def verify_settings(expected, available=False):
     # Cold start also builds the completion and morphology indexes on the Deck.
-    until = time.monotonic() + (12 if available else 3)
+    wait_time = 12 if available else 3
+    until = time.monotonic() + wait_time
+    retry = available and expected["method"] == str(ENTRY)
     while True:
         actual = snapshot()
         panel = panel_state()
         if actual == expected and (not available or panel["available"]) and (actual["policy"]["mode"] or not panel["visible"]):
             return
-        if time.monotonic() >= until:
-            raise RuntimeError("KWin or the user service did not apply the selected keyboard settings")
+        now = time.monotonic()
+        if now >= until:
+            if not (retry and actual == expected and not panel["available"]):
+                raise RuntimeError("KWin or the user service did not apply the selected keyboard settings")
+            # KWin can miss the input-method change even when kwinrc and the unit agree.
+            retry = False
+            reload_input_method()
+            until = time.monotonic() + wait_time
         time.sleep(.08)
 
 
@@ -654,12 +662,15 @@ def runtime_changes(state):
 # The second bridge hash and the two field-return hashes identify the tested
 # pre-release build that preceded the final KWin script lifecycle fix.
 MANUAL_BASELINES = {
+    "clipboard_text.py": {None},
+    "DeckPasteKey.qml": {None},
     "DeckNumberRow.qml": {None, "e70cac3a1fdc49edfcc6740d0e81006100ebccede89540d45c21f8dc1ac72724"},
     "DeckAlternates.js": {None, "1fa3d4067c4c93d11255b25113fdc5c266c528233267e01653f00e3882a83ed2",
                           "241846936a61e9acbc4878c09606003851de772bbdbba3134c845fafb789ffc1",
                           "f5e48bae5358daf1d5e6a6597069dc3ab69af2c804f0eb997896f21232c50914"},
     "DeckKeyHint.qml": {None, "b4e707c3b95cb95bd654ca2a516accac1557efdf67edcd248c85523760dd56a5"},
-    "bridge.py": {"0d8e428f0a274678b19f3380c41b5d6512823b09771e61adbd6fa8bef8be023f",
+    "bridge.py": {"b65973bf169ae7aad7151846b004beecb81df4e82de463fdd4d12610c134c324",
+                  "0d8e428f0a274678b19f3380c41b5d6512823b09771e61adbd6fa8bef8be023f",
                   "ae15a10f82cb2bc43100fee0ceea2dc840225293b5a3a09fcfe25cb77baeaa76",
                   "929c810fc4d5d9783f1a84b601a78b79b51ff5ec39038608cee5021d0f696966",
                   "0011fb687fd360bdd33ad6ad0790889befceeba21af8ab7df7c837bb9ed059c6"},
@@ -667,17 +678,20 @@ MANUAL_BASELINES = {
     "field_return.py": {"e78858ba9c481c4f5df3bf458bd925e6b6406c265f758dd55fec5bf06f7610ec",
                         None, "0728de06b9c7d127ae395c4d8e51220965394ee8c466c97cf7a15822a39b4481",
                         "46d2500e5df212bbf17ed802b8b60a28db13e9af0774bfdb7ebcb9281fa5a759"},
-    "DeckSelector.qml": {"2c17cc46eff4b3dca06c7eae1ef9b9a173014ec2fc88a0ca60ae2a0f8e1dca80",
+    "DeckSelector.qml": {"7ea9577d44e6e1f1d7e325563b1668286ad8d8d0d5de237051411b92b423c3f5",
+                         "2c17cc46eff4b3dca06c7eae1ef9b9a173014ec2fc88a0ca60ae2a0f8e1dca80",
                          "b346b30d5b11a91aac0284b6d52c3eea1ce90ab3caba1ac51d382f19e7f8e241",
                          "a486bb233c4a0b090829c5d9088299a27077fd85787f00635c9cf513896b3e37"},
     "suppress-steam-osk.js": {"3c89b9d680714acdba78c18262b20fbfcf78a83de2fb5a9eba72aacf4ad819b2"},
     "browser-field-return.js": {None, "356ada906b29bdf16ab48322eec199815785c85841fb923bd01b965b6f004140"},
-    "keyboard.py": {"f71261e67e522ad08eb7f341cce7f832e6403f82afddcf3cca8aa768c0991087",
+    "keyboard.py": {"2fe8c9d13610c8b030ce243d953d5d3de70db52a21059f0f003f8f9ed2bdac7c",
+                    "f71261e67e522ad08eb7f341cce7f832e6403f82afddcf3cca8aa768c0991087",
                     "341e0627c2b890fb601377aa102c5c1b3334ef12f3cf1f7d8b98a0029157a5d6",
                     "a64b79391cb01087bb28b4d61021a93626df0095e0f409552fadad59d1751eb6",
                     "2ce8338d3cb04a6e2ed5f63d7b62dcfd09ab00d45e28d798e16cb3e59ad43436",
                     "0d35dfb80ff388fdedb76caa71e22de9236a92006e06b5dad10a1a242f4db6b5"},
-    "DeckWordRow.qml": {"9e563f18f543511c7fa27a2b58adc853b0d95c6b4a6982bea074d7265feb6500"},
+    "DeckWordRow.qml": {"0616ee5748b43a52ce69168ce97add0549d2741795c8dcb76ea7769cdb8b8b19",
+                        "9e563f18f543511c7fa27a2b58adc853b0d95c6b4a6982bea074d7265feb6500"},
     "DeckPrediction.js": {"dc79570e198aab73dbc56549e7d8cb8bf1287cef4dfaa419d2eae7751e8516e7",
                           "53c5d3dba00cb4413a77d21042594454aadb2222662b2e636c1f2f3e9902532b"},
     "DeckGrammar.js": {"2fef46924fecb49554a65be796d4641674bf3b97237132935f4ea3d7f4d4d6a3"},

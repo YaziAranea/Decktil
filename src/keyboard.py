@@ -214,6 +214,42 @@ def add_alternate_keys(layout):
     return layout.replace("import QtQuick\n", 'import QtQuick\nimport "DeckAlternates.js" as Alternates\n', 1)
 
 
+def add_paste_key(content, indent, name):
+    paste = "DeckPasteKey { controller: deckLayout.deckSelector }"
+    hide = re.compile(r"(?m)^([ \t]*)HideKeyboardKey[ \t]*\{")
+    if not hide.search(content):
+        row = indent + "    "
+        return "\n".join([content, row + "KeyboardRow {", row + "    FillerKey {}",
+                          row + "    " + paste,
+                          row + "    HideKeyboardKey { visible: true; Layout.fillWidth: false; weight: deckLayout.deckSelector.pasteKeyWidth }",
+                          row + "}"])
+
+    if name in {"digits.qml", "numbers.qml", "dialpad.qml"}:
+        # These Plasma layouts centre a square keypad. Reserve one side column
+        # for Paste and keep the digit positions aligned between its four rows.
+        def extend_column(match):
+            column = match[0]
+            if not hide.search(column):
+                return column
+            width = r"(?m)^([ \t]*Layout.preferredWidth: (?:parent\.)?height)$"
+            column, count = re.subn(width, r"\1 + deckLayout.deckSelector.pasteKeyWidth", column, count=1)
+            if not count:
+                return hide.sub(lambda m: m[1] + paste + "\n" + m[0], column)
+
+            def extend_row(row):
+                extra = paste if hide.search(row[0]) else (
+                    "FillerKey { Layout.fillWidth: false; weight: deckLayout.deckSelector.pasteKeyWidth }")
+                return row["body"] + row["indent"] + "    " + extra + "\n" + row["indent"] + "}"
+
+            return re.sub(r"(?ms)^(?P<body>(?P<indent>[ \t]*)KeyboardRow \{.*?)^(?P=indent)\}", extend_row, column)
+
+        content = re.sub(r"(?ms)^(?P<indent>[ \t]*)KeyboardColumn \{.*?^(?P=indent)\}", extend_column, content)
+        if paste in content:
+            return content
+
+    return hide.sub(lambda m: m[1] + paste + "\n" + m[0], content)
+
+
 def generate_layouts(*, gaming=False):
     layout_root.mkdir(mode=0o700, parents=True, exist_ok=True)
     # All layout pages share one QML singleton, including when changing languages.
@@ -235,7 +271,7 @@ def generate_layouts(*, gaming=False):
         elif not local_delegate.exists():
             local_delegate.symlink_to(DELEGATE)
         # QML resolves relative JS imports against the component's real path.
-        components = ("DeckAlternates.js", "DeckHold.qml", "DeckKeyHint.qml", "DeckAppearance.qml",
+        components = ("DeckAlternates.js", "DeckHold.qml", "DeckKeyHint.qml", "DeckAppearance.qml", "DeckPasteKey.qml",
                       "DeckPrediction.js", "DeckGrammar.js", "DeckNumberRow.qml")
         if gaming:
             components += ("DeckGameWordRow.qml",)
@@ -264,16 +300,26 @@ def generate_layouts(*, gaming=False):
                 body = re.sub(r"(?m)^(\s*)ShiftKey \{", r"\1ShiftKey {\n\1    enabled: true", body)
             # Each page gets its own delegate so symbol and locale changes drop old keys.
             game_host = "; gamePanel: decktilGamePanel" if gaming else ""
-            body = re.sub(r"(?m)^([ \t]*)KeyboardLayout \{", lambda m:
-                m[0] + "\n" + m[1] + "    id: deckLayout\n" + m[1] +
-                "    property QtObject deckAppearance: DeckAppearance { layout: deckLayout }\n" + m[1] +
-                f"    property QtObject deckSelector: DeckSelector {{ layout: deckLayout; typingScale: {scale}{game_host} }}", body)
+            additions = [
+                "id: deckLayout",
+                "property QtObject deckAppearance: DeckAppearance { layout: deckLayout }",
+                f"property QtObject deckSelector: DeckSelector {{ layout: deckLayout; typingScale: {scale}{game_host} }}",
+            ]
             if source.name == "main.qml":
                 body = add_alternate_keys(body)
-                row = "DeckGameWordRow { host: decktilGamePanel }" if gaming else "DeckWordRow {}"
+                suggestions = ("DeckGameWordRow { host: decktilGamePanel }" if gaming else
+                               "DeckWordRow { controller: deckLayout.deckSelector }")
                 russian = "true" if language.name == "ru_RU" else "false"
-                number_row = f"DeckNumberRow {{ russian: {russian}; deckPalette: deckLayout.deckAppearance.palette }}"
-                body = re.sub(r"(?m)^([ \t]*)KeyboardRow \{", rf"\1{row}\n\1{number_row}\n\1KeyboardRow {{", body, count=1)
+                additions.append(suggestions)
+                additions.append(f"DeckNumberRow {{ russian: {russian}; deckPalette: deckLayout.deckAppearance.palette }}")
+
+            def extend_page(match):
+                indent = match["indent"]
+                lines = "".join("\n" + indent + "    " + line for line in additions)
+                content = add_paste_key(match["content"], indent, source.name)
+                return f"{indent}KeyboardLayout {{{lines}{content}\n{indent}}}"
+
+            body = re.sub(r"(?ms)^(?P<indent>[ \t]*)KeyboardLayout \{(?P<content>.*?)\n(?P=indent)\}", extend_page, body)
             write_layout(target, body)
 
 

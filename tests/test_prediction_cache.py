@@ -113,6 +113,36 @@ KeyboardLayout {
             self.assertIn("id: referenceKey", result)
             self.assertIn("smallTextVisible: keyboard.isFunctionPopupListAvailable()", result)
 
+    def test_paste_stays_next_to_hide_on_each_page_and_preserves_suggestions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            keyboard = self.load_keyboard(directory)
+            keyboard.SYSTEM = root / "system"
+            language = keyboard.SYSTEM / "fallback"
+            language.mkdir(parents=True)
+            page = "KeyboardLayout {\n    KeyboardRow {\n        HideKeyboardKey {}\n    }\n}\n"
+            (language / "main.qml").write_text(page)
+            (language / "digitless.qml").write_text("KeyboardLayout {\n    KeyboardRow {}\n}\n")
+            (language / "symbols.qml").write_text("".join(
+                "Component {\n" + page + "}\n" for _ in range(2)))
+            for gaming in (False, True):
+                with self.subTest(gaming=gaming):
+                    keyboard.layout_root = root / ("game" if gaming else "desktop")
+                    with (patch.object(keyboard, "trackpad_scale", return_value=1),
+                          patch.object(keyboard, "write_predictions"), patch.object(keyboard, "write_completions"),
+                          patch.object(keyboard, "write_morphology")):
+                        keyboard.generate_layouts(gaming=gaming)
+                    output = keyboard.layout_root / language.name
+                    self.assertTrue((output / "DeckPasteKey.qml").is_file())
+                    for name, pages in (("main.qml", 1), ("digitless.qml", 1), ("symbols.qml", 2)):
+                        body = (output / name).read_text()
+                        self.assertEqual(body.count("DeckPasteKey {"), pages)
+                        self.assertEqual(body.count("HideKeyboardKey {"), pages)
+                        self.assertRegex(body, r"DeckPasteKey \{[^}]*\}\s+HideKeyboardKey \{")
+                        self.assertEqual(body.count("DeckNumberRow {"), int(name == "main.qml"))
+                    suggestions = "DeckGameWordRow" if gaming else "DeckWordRow"
+                    self.assertIn(suggestions + " {", (output / "main.qml").read_text())
+
     def test_morphology_cache_and_language_fallback(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

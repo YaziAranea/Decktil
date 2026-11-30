@@ -11,6 +11,7 @@ import sqlite3
 import struct
 import subprocess
 import sys
+import threading
 import time
 
 import dbus
@@ -18,6 +19,7 @@ import dbus.service
 from dbus.mainloop.glib import DBusGMainLoop
 from gi.repository import GLib, GLibUnix
 
+from clipboard_text import current_text
 from chord import SteamChord
 from field_return import BrowserFieldReturn, check_empty_async
 from haptics import TrackpadFeedback
@@ -84,6 +86,8 @@ class Bridge(dbus.service.Object):
     def __init__(self, bus):
         self.name = dbus.service.BusName(INTERFACE, bus, do_not_queue=True)
         super().__init__(self.name, "/Pads")
+        self.paste_pending = False
+        self.paste_focus_epoch = 0
         self.chord = SteamChord(bus)
         self.field_return = BrowserFieldReturn(bus, self.reopen_browser_field)
         self.popup_guard = SteamPopupGuard(bus)
@@ -170,6 +174,40 @@ class Bridge(dbus.service.Object):
                 pass
         return []
 
+    @dbus.service.method(INTERFACE, in_signature="", out_signature="s", sender_keyword="sender",
+                         async_callbacks=("reply", "error"))
+    def PasteClipboard(self, reply, error, sender=None):
+        # Only the actual Plasma input method may receive selection contents on this bus.
+        if self.paste_pending or not self.visible or self.locked or self.in_game or not sender:
+            reply("")
+            return
+        try:
+            daemon = self.popup_guard.bus.get_object("org.freedesktop.DBus", "/org/freedesktop/DBus", introspect=False)
+            pid = daemon.GetConnectionUnixProcessID(sender, dbus_interface="org.freedesktop.DBus", timeout=.4)
+            proc = Path("/proc") / str(pid)
+            kwin = daemon.GetConnectionUnixProcessID("org.kde.KWin", dbus_interface="org.freedesktop.DBus", timeout=.4)
+            parent = next((row.split()[1] for row in (proc / "status").read_text().splitlines()
+                           if row.startswith("PPid:")), "")
+            if parent != str(kwin) or not (proc / "exe").samefile("/usr/bin/plasma-keyboard"):
+                reply("")
+                return
+        except (OSError, dbus.DBusException):
+            reply("")
+            return
+        epoch = (self.panel_epoch, self.paste_focus_epoch)
+        self.paste_pending = True
+
+        def finish(text):
+            self.paste_pending = False
+            current = (self.panel_epoch, self.paste_focus_epoch)
+            reply(text if epoch == current and self.visible and not self.locked and not self.in_game else "")
+            return GLib.SOURCE_REMOVE
+
+        def read():
+            GLib.idle_add(finish, current_text())
+
+        threading.Thread(target=read, name="decktil-clipboard", daemon=True).start()
+
     def current_erase(self, serial):
         now = time.monotonic()
         return (self.erase_serial == int(serial) and self.visible and not self.locked and not self.in_game
@@ -182,6 +220,7 @@ class Bridge(dbus.service.Object):
             return
         window = (str(window_id), int(pid), bool(codex)) if window_id and pid > 0 else None
         if self.focus_window != window:
+            self.paste_focus_epoch += 1
             self.focus_window = window
             self.cancel_erase()
 
@@ -300,6 +339,7 @@ class Bridge(dbus.service.Object):
         return True
 
     def editor_changed(self):
+        self.paste_focus_epoch += 1
         if self.visible and not self.recovery_editor():
             self.PersonalChanged()
             self.cancel_erase()

@@ -11,6 +11,7 @@ import "DeckPrediction.js" as Prediction
 
 KeyboardRow {
     id: row
+    required property QtObject controller
     // Keep the letter rows stationary as suggestions appear or disappear.
     readonly property int stripHeight: Math.round(Math.max(24, Math.min(38, parent.height * 0.12)))
     Layout.minimumHeight: stripHeight
@@ -31,6 +32,10 @@ KeyboardRow {
         active: row.visible
         blocked: row.blocked
         context: row.wordContext
+    }
+    Connections {
+        target: row.controller
+        function onAboutToPaste() { personal.resetSequence() }
     }
 
     function choose(candidate) {

@@ -207,6 +207,11 @@ def main():
                     self.reset_shift()
 
         @pyqtSlot()
+        def paste(self):
+            if self.token is not None and not self.locale_pending:
+                event("action", action="paste", token=self.token)
+
+        @pyqtSlot()
         def dismiss(self):
             if self.token is not None:
                 event("hide", token=self.token)

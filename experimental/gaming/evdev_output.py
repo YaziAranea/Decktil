@@ -5,6 +5,7 @@ import fcntl
 import os
 from pathlib import Path
 import re
+import struct
 import subprocess
 import time
 
@@ -26,6 +27,7 @@ _ACTIONS = {"backspace": (E.KEY_BACKSPACE, "BKSP", 0xff08),
             "left": (E.KEY_LEFT, "LEFT", 0xff51), "right": (E.KEY_RIGHT, "RGHT", 0xff53),
             "up": (E.KEY_UP, "UP", 0xff52), "down": (E.KEY_DOWN, "DOWN", 0xff54)}
 _TEXT_CODES = tuple(k for k in _NAMES if k not in (E.KEY_LEFTSHIFT, E.KEY_RIGHTALT))
+_NAMES[E.KEY_INSERT] = "INS"
 _NAMES.update({code: name for code, name, _ in _ACTIONS.values()})
 
 
@@ -55,6 +57,10 @@ _connection = _bind(C.CDLL("libX11-xcb.so.1"), "XGetXCBConnection", _p, _p)
 _xcb = C.CDLL("libxcb.so.1")
 _tree = _bind(_xcb, "xcb_query_tree", C.c_uint32, _p, C.c_uint32)
 _tree_reply = _bind(_xcb, "xcb_query_tree_reply", _p, _p, C.c_uint32, _p)
+_send_event = _bind(_xcb, "xcb_send_event_checked", C.c_uint32, _p, C.c_uint8, C.c_uint32, C.c_uint32, C.c_char_p)
+_request_check = _bind(_xcb, "xcb_request_check", _p, _p, C.c_uint32)
+_keycode = _bind(_x, "XKeysymToKeycode", C.c_ubyte, _p, C.c_ulong)
+_KEY_EVENT = struct.Struct("=BBHIIIIhhhhHBB")  # xcb_key_press_event_t / xcb_key_release_event_t
 _free = _bind(C.CDLL(None), "free", None, _p)
 _lookup = _bind(_x, "XkbLookupKeySym", C.c_int, _p, C.c_ubyte, C.c_uint,
                 C.POINTER(C.c_uint), C.POINTER(C.c_ulong))
@@ -86,6 +92,7 @@ def _parent(connection, window):
 
 
 def _focused(display, xid):
+    """Return the raw focused X window when it belongs to xid."""
     actual, revert = C.c_ulong(), C.c_int()
     if not _focus(display, C.byref(actual), C.byref(revert)):
         return False
@@ -97,7 +104,7 @@ def _focused(display, xid):
         if window in (0, 1, root):
             return False
         if window == xid:
-            return True
+            return actual.value
         window = _parent(connection, window)
     return False
 
@@ -120,6 +127,34 @@ def _symbol(display, code, state):
     return symbol.value, consumed.value
 
 
+def paste_to_xwindow(owner, guard):
+    """Send Shift+Insert to the focused Xwayland child without changing seat state."""
+    if not guard():
+        return False
+    with _display(os.environ["DISPLAY"]) as display:
+        base = _current(display)
+        code = _keycode(display, 0xff63)  # XK_Insert
+        if not code or _symbol(display, code - 8, base | 1)[0] != 0xff63:
+            raise UnmappedKey("Insert unavailable in the current keyboard layout")
+        if not guard():
+            return False
+        child = _focused(display, owner)
+        if not child:
+            return False
+        root, connection = _root(display), _connection(display)
+        timestamp = int(time.monotonic() * 1000) & 0xffffffff
+        # Both events explicitly name the original recipient and carry ShiftMask.
+        # No physical modifier is pressed, even if the recipient closes mid-paste.
+        for event_type, mask in ((2, 1), (3, 2)):
+            event = _KEY_EVENT.pack(event_type, code, 0, timestamp, root, child, 0,
+                                    0, 0, 0, 0, base | 1, 1, 0)
+            error = _request_check(connection, _send_event(connection, 1, child, mask, event))
+            if error:
+                _free(error)
+                raise UnmappedKey("Paste recipient unavailable")
+        return True
+
+
 def _strokes(display, requested, base):
     strokes = {}
     for name in requested.intersection(_ACTIONS):
@@ -129,6 +164,10 @@ def _strokes(display, requested, base):
     modifiers = [(0, ())]
     if _symbol(display, E.KEY_LEFTSHIFT, base)[0] == 0xffe1 and _modmask(display, 0xffe1) == 1:
         modifiers.append((1, (E.KEY_LEFTSHIFT,)))
+        # Chromium accepts Shift+Insert in both Russian and English, including
+        # when the Latin V shortcut is unavailable in the active XKB group.
+        if "paste" in requested and _symbol(display, E.KEY_INSERT, base | 1)[0] == 0xff63:
+            strokes["paste"] = (E.KEY_LEFTSHIFT, E.KEY_INSERT)
     altgr = _modmask(display, 0xfe03)
     if altgr in (32, 128) and _symbol(display, E.KEY_RIGHTALT, base)[0] == 0xfe03:
         modifiers.append((altgr, (E.KEY_RIGHTALT,)))
@@ -249,6 +288,9 @@ class EvdevOutput:
         if not isinstance(value, str) or not 0 < len(value) <= 256 or not value.isprintable():
             raise ValueError("Expected printable keyboard text")
         return self._write(value, guard)
+
+    def paste(self, owner, guard):
+        return owner == self.xid and self._write(("paste",), guard)
 
     def action(self, name, guard):
         if name not in _ACTIONS:

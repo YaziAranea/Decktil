@@ -190,6 +190,25 @@ class Modes(unittest.TestCase):
         (cache / "profile.cpython-test.pyc").write_bytes(b"unused")
         self.assertEqual(setup.status(setup.load_manifest())["installation"], "missing")
 
+    def test_missing_panel_reactivates_only_the_requested_method_once(self):
+        self.available = False
+        clock = iter(range(100))
+        with patch.object(setup.time, "monotonic", side_effect=clock.__next__), \
+                patch.object(setup.time, "sleep"), patch.object(setup, "reload_input_method") as reload:
+            with self.assertRaises(RuntimeError):
+                setup.verify_settings(self.current, available=True)
+            reload.assert_called_once_with()
+            reload.reset_mock()
+            wrong_method = dict(self.current, method="another-keyboard.desktop")
+            with self.assertRaises(RuntimeError):
+                setup.verify_settings(wrong_method, available=True)
+            reload.assert_not_called()
+            setup.verify_settings(self.current)
+            reload.assert_not_called()
+            reload.side_effect = lambda: setattr(self, "available", True)
+            setup.verify_settings(self.current, available=True)
+            reload.assert_called_once_with()
+
     def test_failed_switch_rolls_back_and_can_retry(self):
         data = self.files()
         original = copy.deepcopy(self.current)

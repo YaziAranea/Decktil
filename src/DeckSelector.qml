@@ -25,6 +25,8 @@ QtObject {
     property var emptyCheckInputItem: null
     property double lastControllerFrame: 0
     readonly property int eraseButton: 16
+    readonly property real pasteKeyWidth: Math.min(layout.width * 0.4, Math.max(100, layout.width * 0.105))
+    signal aboutToPaste()
 
     function keyAt(item, x, y, includeDisabled = false) {
         for (let child of item.children) {
@@ -87,6 +89,42 @@ QtObject {
             const label = key.displayText || key.text
             return key.uppercased ? label.toUpperCase() : label
         }
+        }
+    }
+
+    function pasteClipboard() {
+        if (gamePanel) {
+            gamePanel.paste()
+            return
+        }
+        const target = InputContext.inputItem
+        const page = layout
+        if (!target || !page.visible || !page.Window.window?.visible)
+            return
+        DBus.SessionBus.asyncCall({
+            service: "local.deck.PlasmaKeyboard", path: "/Pads",
+            iface: "local.deck.PlasmaKeyboard", member: "PasteClipboard", signature: "()", arguments: []
+        }, reply => {
+            if (!page || !page.visible || !page.Window.window?.visible || InputContext.inputItem !== target)
+                return
+            commitClipboardText(String(reply.value.value ?? reply.value))
+        }, () => {})
+    }
+
+    function commitClipboardText(text) {
+        if (!text.length)
+            return
+        // Editors may report identical text after a replacement. End the
+        // personal learning sequence explicitly, before any acknowledgements.
+        aboutToPaste()
+        // Keep each UTF-8 commit below the Wayland message limit (4096 bytes).
+        for (let start = 0; start < text.length;) {
+            let end = Math.min(start + 900, text.length)
+            const last = text.charCodeAt(end - 1)
+            if (end < text.length && last >= 0xd800 && last <= 0xdbff)
+                --end
+            InputContext.commit(text.slice(start, end))
+            start = end
         }
     }
 

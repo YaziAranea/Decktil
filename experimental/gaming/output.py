@@ -19,6 +19,7 @@ class UnmappedKey(ValueError):
 DISPLAY, REGISTRY, SEAT, MANAGER, INPUT_METHOD = 1, 2, 4, 5, 6
 ACTIONS = {"enter": 1, "backspace": 2, "delete": 3, "left": 4, "right": 5,
            "up": 6, "down": 7}
+PANEL_ACTIONS = frozenset(ACTIONS) | {"paste"}
 WORD = struct.Struct("=I")
 HEADER = struct.Struct("=II")
 
@@ -44,6 +45,7 @@ class GamescopeOutput:
         self._socket.settimeout(.7)
         self._globals = {}
         self._serial = None
+        self._last_commit = 0.
         try:
             self._socket.connect(os.fspath(Path(runtime) / display))
             self._socket.sendall(_request(DISPLAY, 1, WORD.pack(REGISTRY)))
@@ -116,6 +118,7 @@ class GamescopeOutput:
         self._socket.sendall(_request(INPUT_METHOD, opcode, payload)
                              + _request(INPUT_METHOD, 1, WORD.pack(self._serial)))
         self._sync()
+        self._last_commit = time.monotonic()
         return True
 
     def text(self, value, guard):
@@ -123,6 +126,17 @@ class GamescopeOutput:
         if not encoded or b"\0" in encoded or len(encoded) > 1024:
             raise ValueError("Invalid keyboard text length or embedded NUL")
         return self._commit(2, _string(encoded), guard)
+
+    def paste(self, owner, guard):
+        # Gamescope has no paste opcode. Let the Xwayland editor request its
+        # own clipboard formats and replace its current selection.
+        from evdev_output import paste_to_xwindow
+        # Gamescope temporarily maps only its committed characters/actions.
+        # The normal Xwayland map is restored by its 100 ms idle timer.
+        remaining = self._last_commit + .13 - time.monotonic()
+        if remaining > 0:
+            time.sleep(remaining)
+        return paste_to_xwindow(owner, guard)
 
     def action(self, name, guard):
         code = ACTIONS[name]

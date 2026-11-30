@@ -31,6 +31,7 @@ class DesktopOskHandoff(unittest.TestCase):
         self.displaced = self.enterContext(patch.object(bridge.mapping, "osk_displaced", return_value=True))
         self.clock = self.enterContext(patch("time.monotonic", return_value=10.45))
         a = self.adapter = object.__new__(bridge.Bridge)
+        a.paste_focus_epoch = 0
         a.ready = a.visible = True
         a.locked = a.in_game = False
         a.chord = Mock(last_desktop_osk=10, stage=None, armed=False, stock_open=False, echo_until=0,
