@@ -19,6 +19,11 @@ state = json.loads(state_file.read_text())
 args = sys.argv[1:]
 if args == ['status']:
     print(json.dumps(state))
+elif args == ['reset-trackpads']:
+    with state_file.with_name('reset-attempts').open('a') as attempts:
+        print('reset', file=attempts)
+    if state_file.with_name('reset-error').exists():
+        sys.exit('not_returned')
 elif args == ['prepare']:
     state.update(installation='managed', prepared=True, can_switch=True)
 elif args == ['bind']:
@@ -95,6 +100,22 @@ def private_session(root):
     finish()
     check_summary("steam", "steam")
     assert window.lang == 0 and window.state["installation"] == "missing"
+    attempts = root / "reset-attempts"
+    assert has_text(window.t("trackpad_hint")) and not attempts.exists()
+    click("trackpad_reset")
+    assert window.pending and has_text(window.t("trackpad_resetting"))
+    window.reset_trackpads()  # A second activation while the command is pending.
+    finish()
+    assert attempts.read_text().splitlines() == ["reset"]
+    assert has_text(window.t("trackpad_ready"))
+    window.language.set_active(1)
+    assert has_text(window.t("trackpad_ready"))
+    (root / "reset-error").touch()
+    click("trackpad_reset")
+    finish()
+    assert has_text(window.t("trackpad_error_not_returned"))
+    assert attempts.read_text().splitlines() == ["reset", "reset"]
+    window.language.set_active(0)
     click("plasma")
     assert window.page == "prepare"
     click("prepare")

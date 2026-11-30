@@ -1,5 +1,6 @@
 """Offline packaging tests. No Steam process, controller or desktop is touched."""
 import contextlib
+import fcntl
 import io
 import json
 import os
@@ -14,6 +15,21 @@ BASE = Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(BASE))
 import setup
 from steam_shortcuts import lookup
+
+
+class ControllerResetCommandTests(unittest.TestCase):
+    def test_busy_manager_does_not_queue_a_reset(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(setup, "STATE_DIR", Path(directory)), \
+                patch.object(sys, "argv", ["setup.py", "reset-trackpads"]), \
+                patch("controller_recovery.reset_trackpads") as reset:
+            with (Path(directory) / "setup.lock").open("a") as other:
+                fcntl.flock(other, fcntl.LOCK_EX)
+                with self.assertRaises(SystemExit) as exit_status:
+                    setup.main()
+                self.assertEqual(exit_status.exception.code, "busy")
+                reset.assert_not_called()
+            setup.main()
+            reset.assert_called_once_with()
 
 
 def shortcut(target, name, appid):

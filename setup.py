@@ -955,7 +955,7 @@ def remove(state):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("prepare", "bind", "enable", "remove", "status", "mode", "disable", "personal", "chrome"))
+    parser.add_argument("action", choices=("prepare", "bind", "enable", "remove", "status", "mode", "disable", "personal", "chrome", "reset-trackpads"))
     parser.add_argument("selection", nargs="?")
     args=parser.parse_args()
     choices = {"mode": ("plasma", "steam"), "personal": ("on", "off", "clear"), "chrome": ("on", "off")}
@@ -972,6 +972,18 @@ def main():
         return
     STATE_DIR.mkdir(mode=0o700,parents=True,exist_ok=True)
     with (STATE_DIR/"setup.lock").open("a") as lock:
+        if args.action == "reset-trackpads":
+            from controller_recovery import RecoveryError, reset_trackpads
+            # A click while another manager is busy must never queue a later reset.
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                sys.exit("busy")
+            try:
+                reset_trackpads()
+            except RecoveryError as error:
+                sys.exit(error.code)
+            return
         fcntl.flock(lock, fcntl.LOCK_EX)
         if args.action == "chrome":
             browser_config.configure(args.selection, STATE_DIR / "chrome-accessibility.json")

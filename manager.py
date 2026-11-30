@@ -98,6 +98,23 @@ COPY = {
     "shortcut_help": ("Ярлыка нет в библиотеке", "The shortcut is missing"),
     "back": ("Назад", "Back"),
     "refresh": ("Проверить снова", "Check again"),
+    "trackpad_reset": ("Перезапустить трекпады", "Restart trackpads"),
+    "trackpad_hint": ("Встроенный контроллер ненадолго отключится.", "The built-in controller will briefly disconnect."),
+    "trackpad_resetting": ("Перезапускаем встроенный контроллер…", "Restarting the built-in controller…"),
+    "trackpad_ready": ("Контроллер снова передаёт данные.", "The controller is sending input again."),
+    "trackpad_error_unsupported": ("Эта модель контроллера не поддерживает такой перезапуск.",
+                                   "This controller model does not support this restart method."),
+    "trackpad_error_not_found": ("Встроенный контроллер Steam Deck не обнаружен.", "The built-in Steam Deck controller was not found."),
+    "trackpad_error_ambiguous": ("Обнаружено несколько контроллеров. Отключите внешние контроллеры и повторите.",
+                                 "Several controllers were found. Disconnect external controllers and try again."),
+    "trackpad_error_busy": ("Контроллер занят. Дождитесь завершения текущей операции и повторите.",
+                            "The controller is busy. Wait for the current operation to finish and try again."),
+    "trackpad_error_permission": ("Нет доступа к устройству контроллера.", "Decktil does not have permission to access the controller."),
+    "trackpad_error_tool_missing": ("Не найдена утилита SteamOS для перезапуска контроллера.",
+                                    "The SteamOS controller restart tool is missing."),
+    "trackpad_error_reset_failed": ("Не удалось перезапустить контроллер.", "The controller could not be restarted."),
+    "trackpad_error_not_returned": ("После перезапуска Decktil не получил данные от контроллера. Проверьте, отвечают ли трекпады.",
+                                    "Decktil did not receive input after the restart. Check whether the trackpads respond."),
     "personal": ("Личный словарь", "Personal dictionary"),
     "appearance": ("Оформление", "Appearance"),
     "appearance_detail": ("Темы и цвета клавиш", "Themes and key colors"),
@@ -228,6 +245,7 @@ class KeyboardWindow(Gtk.ApplicationWindow):
         self.appearance_draft = {}
         self.appearance_custom = {}
         self.error = None
+        self.trackpad_notice = "trackpad_hint"
         self.pending = None
         self.busy_text = ""
         display = self.get_display()
@@ -360,6 +378,18 @@ class KeyboardWindow(Gtk.ApplicationWindow):
     def switch(self, mode):
         self.perform(["mode", mode], "switch_" + mode, "choose")
 
+    def reset_trackpads(self):
+        if self.pending:
+            return
+        self.trackpad_notice = "trackpad_hint"
+
+        def finished(ok, output, detail):
+            key = "trackpad_error_" + detail.strip()
+            self.trackpad_notice = "trackpad_ready" if ok else (
+                key if key in COPY else "trackpad_error_reset_failed")
+            self.render()
+        self.run(["reset-trackpads"], "trackpad_resetting", finished)
+
     def render(self):
         self.header.set_title(self.t("title"))
         self.set_title(self.t("title"))
@@ -424,6 +454,15 @@ class KeyboardWindow(Gtk.ApplicationWindow):
                 enabled = self.state["can_switch"] or not self.state["setup_complete"]
             modes.attach(self.mode_button(mode, current == mode, enabled), col, 0, 1, 1)
         self.body.pack_start(modes, False, False, 0)
+
+        if self.page == "choose":
+            controls = Gtk.Box(spacing=12)
+            reset = self.button("trackpad_reset", self.reset_trackpads)
+            reset.set_sensitive(not self.pending)
+            reset.get_accessible().set_description(self.t("trackpad_hint"))
+            controls.pack_start(reset, False, False, 0)
+            controls.pack_start(label(self.t(self.trackpad_notice), "deck-caption"), True, True, 0)
+            self.body.pack_start(controls, False, False, 0)
 
         if self.page == "choose" and keyboards and supported:
             summary = Gtk.Grid(row_spacing=4, column_spacing=16)
