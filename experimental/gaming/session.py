@@ -318,7 +318,8 @@ class Pilot:
             return self.focus.editor() == self.target
         try:
             if op == 'suggestion':
-                value = self.words.completion(field, message.get('revision'), message.get('prefix'), message.get('word'))
+                value = self.words.completion(field, message.get('revision'), message.get('prefix'),
+                                              message.get('word'), message.get('continuation', False))
                 if value is None:
                     return
                 # Gamescope commits the suffix in one operation; evdev sends

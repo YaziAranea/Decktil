@@ -31,7 +31,7 @@ class TypedContext:
         self.revision += 1
         return True
 
-    def completion(self, field, revision, prefix, word):
+    def completion(self, field, revision, prefix, word, continuation=False):
         if (field is None or field != self.field or not self.text
                 or type(revision) is not int or revision != self.revision
                 or not isinstance(prefix, str) or not isinstance(word, str)
@@ -40,6 +40,12 @@ class TypedContext:
         tail = TAIL.search(self.text)
         if prefix != (tail[0] if tail else "") or (not prefix and not self.text[-1].isspace()):
             return None
+        if type(continuation) is not bool:
+            return None
+        if continuation:
+            if not WORD.fullmatch(prefix):
+                return None
+            return " " + word + " "
         if not word.startswith(prefix) or len(word) <= len(prefix):
             return None
         return word[len(prefix):] + " "

@@ -20,9 +20,10 @@ KeyboardRow {
     // the suffix that Decktil delivered to the currently verified field.
     readonly property var wordContext: Prediction.context(
         host.predictionText, host.predictionText.length, VirtualKeyboardSettings.locale)
-    readonly property var candidates: Prediction.suggestions(
+    readonly property var choices: Prediction.choices(
         wordContext, Dictionary.words, NextWords.bigram, NextWords.trigram,
-        host.personalWords, null, Morph.model, NextWords.suffix)
+        host.personalWords, null, Morph.model, NextWords.suffix, true)
+    readonly property var candidates: choices.words
 
     Repeater {
         model: 3
@@ -36,7 +37,8 @@ KeyboardRow {
             noKeyEvent: true
             onClicked: {
                 if (row.wordContext && row.candidates.includes(text))
-                    row.host.chooseSuggestion(row.wordContext.prefix, text, row.host.predictionRevision)
+                    row.host.chooseSuggestion(row.wordContext.prefix, text, row.host.predictionRevision,
+                                              row.choices.continuation)
             }
         }
     }

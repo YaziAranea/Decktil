@@ -21,11 +21,16 @@ KeyboardRow {
     readonly property bool blocked: Prediction.fieldBlocked(
         InputContext.inputMethodHints, InputContext.selectedText, InputContext.preeditText,
         InputContext.cursorPosition, InputContext.anchorPosition)
-    readonly property var wordContext: blocked ? null : Prediction.context(
+    readonly property bool searchQuery: blocked && Prediction.plainSearch(
+        InputContext.inputMethodHints, InputContext.selectedText, InputContext.preeditText,
+        InputContext.cursorPosition, InputContext.anchorPosition, InputContext.surroundingText)
+    readonly property var wordContext: blocked && !searchQuery ? null : Prediction.context(
         InputContext.surroundingText, InputContext.cursorPosition, InputContext.locale)
-    readonly property var candidates: Prediction.suggestions(
+    readonly property var choices: Prediction.choices(
         wordContext, Dictionary.words, NextWords.bigram, NextWords.trigram,
-        personal.words, Spelling.spelling, Morph.model, NextWords.suffix)
+        blocked ? [] : personal.words, Spelling.spelling, Morph.model, NextWords.suffix,
+        Prediction.canAppendSpace(InputContext.surroundingText, InputContext.cursorPosition))
+    readonly property var candidates: choices.words
 
     property DeckPersonal personalization: DeckPersonal {
         id: personal
@@ -39,15 +44,17 @@ KeyboardRow {
     }
 
     function choose(candidate) {
-        if (blocked || settle.running || !candidate || candidates.indexOf(candidate) < 0)
+        if (!wordContext || settle.running || !candidate || candidates.indexOf(candidate) < 0)
             return
         const text = InputContext.surroundingText
         const pos = InputContext.cursorPosition
-        const edit = Prediction.edit(wordContext, candidate, Prediction.canAppendSpace(text, pos))
+        const edit = Prediction.choiceEdit(wordContext, candidate, Prediction.canAppendSpace(text, pos),
+                                           choices.continuation)
         if (edit) {
             // Prevent a second tap on the old list before the native editor acknowledges the edit.
             settle.restart()
-            personal.key(edit.text, candidate, false, edit.replaceLength)
+            if (!blocked)
+                personal.key(edit.text, candidate, false, edit.replaceLength)
             InputContext.commit(edit.text, edit.replaceFrom, edit.replaceLength)
         }
     }

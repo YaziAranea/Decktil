@@ -31,6 +31,23 @@ class WordCompletionTests(unittest.TestCase):
         self.event('suggestion', revision=self.pilot.words.revision, prefix='', word='суп')
         self.assertEqual(self.output.received[-1], 'суп ')
 
+    def test_continuation_keeps_the_completed_word_and_rejects_stale_picks(self):
+        for word, following in [("Словарь", "работает"), ("Library", "card")]:
+            with self.subTest(word=word):
+                self.event("resetPrediction")
+                self.output.received.clear()
+                self.event("text", text=word)
+                pick = dict(prefix=word, word=following, revision=self.pilot.words.revision)
+                self.event("suggestion", continuation="yes", **pick)
+                self.event("suggestion", continuation=True, **dict(pick, prefix=word[1:]))
+                self.event("suggestion", continuation=True, **pick)
+                self.event("suggestion", continuation=True, **pick)
+                self.assertEqual(self.output.received, [word, " " + following + " "])
+                self.assertEqual(self.pilot.words.text, word + " " + following + " ")
+                self.event("suggestion", continuation=True, prefix="", word=following,
+                           revision=self.pilot.words.revision)
+                self.assertEqual(len(self.output.received), 2)
+
     def test_one_letter_of_second_word_then_immediate_next_suggestion(self):
         for first, second, following in [('спасибо', 'тебе', 'за'), ('thank', 'you', 'for')]:
             with self.subTest(first=first):

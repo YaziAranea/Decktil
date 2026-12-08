@@ -147,10 +147,11 @@ def main():
             if self._generation and locale:
                 worker.submit(read)
 
-        @pyqtSlot(str, str, int)
-        def chooseSuggestion(self, prefix, word, revision):
+        @pyqtSlot(str, str, int, bool)
+        def chooseSuggestion(self, prefix, word, revision, continuation):
             if self.token is not None and not self.locale_pending and self._prediction and revision == self._revision:
-                event("suggestion", token=self.token, prefix=prefix, word=word, revision=revision)
+                event("suggestion", token=self.token, prefix=prefix, word=word, revision=revision,
+                      continuation=continuation)
 
         @pyqtSlot()
         def resetPredictionLocale(self):

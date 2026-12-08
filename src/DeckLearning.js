@@ -53,6 +53,10 @@ function apply(state, edit, russian, records) {
         return
     }
     if (edit.choice) {
+        // The leading space of a next-word pick confirms the preceding typed
+        // word. Never copy the preceding word out of the editor itself.
+        if (edit.text.startsWith(" "))
+            complete(state, russian, records)
         // Selecting a displayed completion explicitly confirms the entire word.
         state.word = edit.choice
         state.canStart = true

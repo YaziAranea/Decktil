@@ -47,6 +47,32 @@ QtObject {
             return Learning.confirm(state, text, text.length, locale || "en_US")
         }
         try {
+            const library = Prediction.context("Library", 7, "en_US")
+            const vocabulary = { li: ["library"] }
+            const phrases = { library: ["card", "books"] }
+            function pickList(ctx, atEnd) {
+                return Prediction.choices(ctx, vocabulary, phrases, {}, [], null, null, {}, atEnd)
+            }
+            same(pickList(library, true), {words: ["card", "books"], continuation: true},
+                 "known whole word offers a continuation before Space")
+            same(Prediction.choiceEdit(library, "card", true, true),
+                 {text: " card ", replaceFrom: 0, replaceLength: 0}, "keep the completed word")
+            same(Prediction.choiceEdit(library, "card", false, true), null, "cancel after cursor move")
+            same(pickList(library, false).words, [], "no continuation in the middle of a sentence")
+            same(pickList(Prediction.context("lib", 3, "en_US"), true),
+                 {words: ["library"], continuation: false}, "a prefix still completes first")
+            same(pickList(Prediction.context("libraryz", 8, "en_US"), true).words, [], "unknown word")
+            same(pickList(Prediction.context("x.library", 9, "en_US"), true).words, [], "domain")
+            same(pickList(null, true).words, [], "blocked field")
+            const russian = Prediction.context("мой словарь", 11, "ru_RU")
+            same(Prediction.choices(russian, {"сл": ["словарь"]}, {}, {"мой словарь": ["работает"]},
+                                    [], null, null, {}, true),
+                 {words: ["работает"], continuation: true}, "Russian trigram before Space")
+            same(train("", Array.from("library").concat([[" card ", "card"]])),
+                 [{word: "library", previous: []}, {word: "card", previous: ["library"]}],
+                 "learn the typed word and the continuation once")
+            same(train("library", [[" card ", "card"]]), [{word: "card", previous: []}],
+                 "do not learn editor text that preceded a continuation")
             same(train("pasted word", [" "]), [], "a separator never learns clipboard or existing text")
             same(train("pre", Array.from("fix ")), [], "ignore partial words started outside Decktil")
             same(train("", Array.from("visit.tld someone@example.org ")), [], "exclude URLs and addresses")
@@ -151,6 +177,20 @@ QtObject {
             same(Prediction.fieldBlocked(0, "x", "", 2, 2), true, "selection")
             same(Prediction.fieldBlocked(0, "", "", 3, 2), true, "selection range")
             same(Prediction.fieldBlocked(0, "", "x", 2, 2), true, "preedit")
+            const addressHints = Qt.ImhUrlCharactersOnly | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
+            for (const text of ["п", "при", "hello how ", "Steam Deck 2 п"]) {
+                const pos = text.length
+                same(Prediction.plainSearch(addressHints, "", "", pos, pos, text), true, "address bar search")
+                same(Prediction.fieldBlocked(addressHints, "", "", pos, pos), true, "no personal search history")
+            }
+            for (const text of ["example.org", "a@b", "https://example.org/при", "host/path", "foo?bar", "token=abc"])
+                same(Prediction.plainSearch(addressHints, "", "", text.length, text.length, text),
+                     false, "address or parameter")
+            for (const hint of [Qt.ImhHiddenText, Qt.ImhSensitiveData, Qt.ImhEmailCharactersOnly, Qt.ImhDigitsOnly])
+                same(Prediction.plainSearch(addressHints | hint, "", "", 3, 3, "при"), false, "protected search")
+            same(Prediction.plainSearch(addressHints, "и", "", 3, 2, "при"), false, "selected search")
+            same(Prediction.plainSearch(addressHints, "", "и", 3, 3, "при"), false, "search preedit")
+            same(Prediction.plainSearch(addressHints, "", "", 2, 2, "при"), false, "inside search word")
         } catch (error) {
             console.error(error.message)
             Qt.exit(1)

@@ -9,6 +9,7 @@ import time
 
 import dbus
 import dbus.service
+from dbus.mainloop import NULL_MAIN_LOOP
 import gi
 gi.require_version("Atspi", "2.0")
 from gi.repository import Atspi, GLib
@@ -46,7 +47,11 @@ def same_browser(pid, owner):
 @contextmanager
 def accessibility_calls(timeout, only_running=False):
     deadline = time.monotonic() + timeout
-    session = dbus.SessionBus(private=True)
+    # This runs on a worker thread. dbus-python's GLib main loop integration
+    # mutates its watch sources from whichever thread creates the connection,
+    # which corrupts the main loop when the main thread is dispatching D-Bus.
+    # A null main loop keeps these private connections out of GLib entirely.
+    session = dbus.SessionBus(private=True, mainloop=NULL_MAIN_LOOP)
     access = None
     try:
         if only_running and not session.name_has_owner("org.a11y.Bus"):
@@ -54,7 +59,7 @@ def accessibility_calls(timeout, only_running=False):
             return
         address = session.call_blocking("org.a11y.Bus", "/org/a11y/bus", "org.a11y.Bus",
                                         "GetAddress", "", (), timeout=min(.25, timeout))
-        access = dbus.bus.BusConnection(address)
+        access = dbus.bus.BusConnection(address, mainloop=NULL_MAIN_LOOP)
         if only_running and not access.name_has_owner("org.a11y.atspi.Registry"):
             yield None
             return

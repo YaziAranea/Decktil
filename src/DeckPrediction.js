@@ -33,6 +33,14 @@ function fieldBlocked(hints, selected, preedit, pos, anchor) {
     return !!(hints & blocked) || !!selected || !!preedit || pos !== anchor
 }
 
+// Chrome uses the URL hint for the combined address and search box. Only
+// ordinary search terms can use the packaged dictionaries in this field.
+function plainSearch(hints, selected, preedit, pos, anchor, text) {
+    return !!(hints & Qt.ImhUrlCharactersOnly)
+        && !fieldBlocked(hints & ~Qt.ImhUrlCharactersOnly, selected, preedit, pos, anchor)
+        && pos === text.length && /^[a-zа-яё0-9'’ \u00a0\u202f-]+$/i.test(text)
+}
+
 function canonical(word) {
     return word.toLowerCase().replace(/’/g, "'")
 }
@@ -330,6 +338,33 @@ function suggestions(ctx, words, bigram, trigram, personal, spelling, morphology
     for (const match of nearby.slice(0, slots))
         leading.push(withCase(match.word, ctx.prefix))
     return leading.concat(result.slice(pinned)).slice(0, 3)
+}
+
+// A finished word can exhaust its dictionary bucket before the user presses
+// Space. Keep the edit mode with the list, so a continuation can never be
+// mistaken for a correction that replaces the word under the cursor.
+function choices(ctx, words, bigram, trigram, personal, spelling, morphology, endings, atEnd) {
+    const matches = suggestions(ctx, words, bigram, trigram, personal, spelling, morphology, endings)
+    if (matches.length || !atEnd || !ctx || ctx.prefix.length < 2)
+        return { words: matches, continuation: false }
+    const word = canonical(ctx.prefix)
+    if (!lookup(words, word.slice(0, 2)).includes(word))
+        return { words: [], continuation: false }
+
+    const next = { prefix: "", russian: ctx.russian,
+                   previous: ctx.previous.concat(word).slice(-2),
+                   history: (ctx.history || ctx.previous).concat(word).slice(-6) }
+    // Personal matches were looked up for the current prefix, not the next word.
+    return { words: suggestions(next, words, bigram, trigram, [], spelling, morphology, endings),
+             continuation: true }
+}
+
+function choiceEdit(ctx, candidate, atEnd, continuation) {
+    if (!continuation)
+        return edit(ctx, candidate, atEnd)
+    if (!atEnd || !ctx || !ctx.prefix || !candidate || !validWord(candidate, ctx.russian, false))
+        return null
+    return { text: " " + candidate + " ", replaceFrom: 0, replaceLength: 0 }
 }
 
 function insertion(ctx, candidate, atEnd) {
