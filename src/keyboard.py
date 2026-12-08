@@ -7,6 +7,7 @@ import io
 import json
 from pathlib import Path
 import re
+import stat
 import sys
 import tempfile
 import zlib
@@ -19,17 +20,28 @@ layout_root = Path(os.environ["XDG_RUNTIME_DIR"]) / "deck-plasma-keyboard" / "la
 
 def trackpad_scale():
     userdata = Path.home() / ".steam/steam/userdata"
-    configs = sorted(userdata.glob("*/config/localconfig.vdf"),
-                     key=lambda path: path.stat().st_mtime, reverse=True)
-    for config in configs:
-        with config.open(errors="replace") as stream:
-            for line in stream:
-                value = re.search(r'"keyboard_trackpad_typing_scale"\s+"([\d.]+)"', line)
-                if value:
-                    try:
-                        return min(4.0, max(0.1, float(value[1])))
-                    except ValueError:
-                        continue
+    # Steam may replace account files while the keyboard starts. The scale
+    # is optional: a stale or unreadable profile must not disable the layout.
+    configs = []
+    for config in userdata.glob("*/config/localconfig.vdf"):
+        try:
+            info = config.stat()
+        except OSError:
+            continue
+        if stat.S_ISREG(info.st_mode):
+            configs.append((info.st_mtime_ns, config))
+    for _, config in sorted(configs, reverse=True):
+        try:
+            with config.open(errors="replace") as stream:
+                for line in stream:
+                    value = re.search(r'"keyboard_trackpad_typing_scale"\s+"([\d.]+)"', line)
+                    if value:
+                        try:
+                            return min(4.0, max(0.1, float(value[1])))
+                        except ValueError:
+                            continue
+        except OSError:
+            continue
     return 1.0
 
 
