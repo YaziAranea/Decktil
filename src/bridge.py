@@ -32,6 +32,8 @@ VK = "org.kde.kwin.VirtualKeyboard"
 log = logging.getLogger("deck-plasma-keyboard")
 PRESS_SAMPLE_SECONDS = .008
 OSK_INPUT_SECONDS = 1.2
+PROFILE_SETTLE_SECONDS = .20
+PROFILE_OSK_GRACE_SECONDS = .80
 ERASE_BUTTON = 16  # Frame bit reserved for physical X on an open panel.
 
 
@@ -104,6 +106,8 @@ class Bridge(dbus.service.Object):
         self.panel_epoch = 0
         self.job = None
         self.retry = 0.0
+        self.profile_open_after = 0.0
+        self.profile_waiting = False
         self.next_mouse_check = 0.0
         self.enter_error = ""
         self.last_frame = None
@@ -304,7 +308,7 @@ class Bridge(dbus.service.Object):
         # KWin can show the panel before the first profile activation finishes.
         # A fresh X in this interval still belongs to the verified desktop
         # keyboard binding or to the very helper being acquired.
-        if self.job is None or not self.steam_pid:
+        if (self.job is None and not self.profile_waiting) or not self.steam_pid:
             return False
         try:
             index, _ = mapping.desktop_source()
@@ -322,7 +326,10 @@ class Bridge(dbus.service.Object):
     def reopen_browser_field(self):
         # The browser observer verifies the same field and a fresh pointer
         # return. Recheck the desktop session just before activating KWin.
+        # A crossing while the old profile is releasing (e.g. an external
+        # mouse moved just after B) must not instantly recapture the pads.
         if (self.locked or self.in_game or self.fd is None or self.visible or
+                self.job is not None or mapping.STATE.exists() or
                 self.chord.b or not self.chord.enabled):
             return False
         self.chord.poll_desktop_actions()
@@ -490,6 +497,7 @@ class Bridge(dbus.service.Object):
             self.visible = False
         if self.visible and not was_visible:
             self.field_return.cancel()
+            self.profile_open_after = time.monotonic() + PROFILE_SETTLE_SECONDS
         if self.visible != was_visible:
             self.panel_epoch += 1
             self.PersonalChanged()
@@ -508,6 +516,8 @@ class Bridge(dbus.service.Object):
 
     def sync_profile(self):
         wanted = self.visible and self.fd is not None and not self.locked and not self.in_game
+        if not wanted or self.ready:
+            self.profile_waiting = False
         if not wanted:
             self.stop_input()
         # Rebinding a still-held B to the desktop Escape/Backspace could send
@@ -517,10 +527,22 @@ class Bridge(dbus.service.Object):
                                     time.monotonic() - self.chord.last_dismiss_report < .4):
             return
         if wanted and not self.ready:
-            if time.monotonic() < self.retry or (self.chord.stage and not self.chord.want_open):
+            now = time.monotonic()
+            if now < self.retry or (self.chord.stage and not self.chord.want_open):
                 return
             stamp = self.chord.last_desktop_osk
-            if stamp and time.monotonic() - stamp <= 4:
+            # HID can open Plasma first; Steam may then briefly take profile
+            # 769 for its own keyboard. Let that round trip settle before
+            # suppressing the Desktop pad bindings. Bound a delayed/lost close
+            # event so Steam cannot indefinitely prevent both pads from typing.
+            acquire_after = self.profile_open_after
+            if stamp is not None:
+                delay = PROFILE_OSK_GRACE_SECONDS if self.chord.stock_open else PROFILE_SETTLE_SECONDS
+                acquire_after = max(acquire_after, stamp + delay)
+            self.profile_waiting = now < acquire_after
+            if self.profile_waiting:
+                return
+            if stamp and now - stamp <= 4:
                 action = ["enter-after-osk", str(stamp)]
             else:
                 action = ["enter"]
@@ -557,7 +579,10 @@ class Bridge(dbus.service.Object):
                     log.info("Deck input active for Plasma Keyboard")
             # Attach, detach, or a quick hide/show can overtake a Steam
             # profile operation. Apply the latest request on completion.
-            if p.returncode == 0 and (self.panel_epoch != epoch or not self.visible or self.locked):
+            # An enter that failed can still have selected its helper before
+            # losing the panel; don't wait for the next maintenance tick.
+            if (p.returncode == 0 or action[0].startswith("enter")) and (
+                    self.panel_epoch != epoch or not self.visible or self.locked):
                 self.sync_profile()
             return GLib.SOURCE_REMOVE
         GLib.timeout_add(40, complete)
@@ -574,9 +599,12 @@ class Bridge(dbus.service.Object):
         if self.update_input_owner():
             self.visibility()
         stamp = self.chord.last_desktop_osk
-        if stamp and self.visible and not self.locked and not self.in_game and time.monotonic() - stamp < 1.5:
-            self.validate_profile()
-            self.sync_profile()
+        if self.visible and not self.locked and not self.in_game:
+            recent_osk = stamp and time.monotonic() - stamp < 1.5
+            if recent_osk:
+                self.validate_profile()
+            if self.profile_waiting or recent_osk:
+                self.sync_profile()
         return GLib.SOURCE_CONTINUE
 
     def validate_profile(self):

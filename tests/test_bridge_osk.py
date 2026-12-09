@@ -32,6 +32,8 @@ class DesktopOskHandoff(unittest.TestCase):
         self.clock = self.enterContext(patch("time.monotonic", return_value=10.45))
         a = self.adapter = object.__new__(bridge.Bridge)
         a.paste_focus_epoch = 0
+        a.profile_open_after = 0.0
+        a.profile_waiting = False
         a.ready = a.visible = True
         a.locked = a.in_game = False
         a.chord = Mock(last_desktop_osk=10, stage=None, armed=False, stock_open=False, echo_until=0,
@@ -252,6 +254,109 @@ class DesktopOskHandoff(unittest.TestCase):
         a.chord._request.assert_not_called()
         self.assertEqual([call.args[0][-1] for call in start.call_args_list], ["leave"])
 
+    def test_first_pin_waits_for_steam_osk_to_settle_and_then_routes_both_pads(self):
+        a = self.adapter
+        a.job, a.panel_epoch, a.retry, a.enter_error = None, 0, 0, ""
+        a.ready = a.visible = False
+        a.verified_pin = None
+        a.game_running = False
+        a.props = Mock()
+        a.props.GetAll.return_value = a.chord._state.return_value
+        a.popup_guard = Mock()
+        a.chord.last_desktop_osk = None
+        start = self.enterContext(patch.object(bridge.subprocess, "Popen"))
+        timeout = self.enterContext(patch.object(bridge.GLib, "timeout_add"))
+        job = start.return_value
+        job.poll.return_value = job.returncode = 0
+        job.communicate.return_value = (None, "")
+
+        self.clock.return_value = 10.00
+        a.visibility()  # HID opened Plasma before the Steam OSK log arrived.
+        start.assert_not_called()
+        self.assertTrue(a.profile_waiting)
+        self.clock.return_value = 10.08
+        a.chord.last_desktop_osk = 10.08
+        a.chord.stock_open = True
+        a.poll_desktop_actions()
+        self.clock.return_value = 10.29
+        a.poll_desktop_actions()  # No pin while Steam's own popup is still open.
+        start.assert_not_called()
+        a.chord.stock_open = False
+        a.poll_desktop_actions()
+        self.assertEqual(start.call_args.args[0][-2:], ["enter-after-osk", "10.08"])
+        timeout.call_args.args[1]()
+        self.assertTrue(a.can_route())
+
+        read, write = os.pipe2(os.O_NONBLOCK)
+        self.addCleanup(os.close, read)
+        self.addCleanup(os.close, write)
+        for left, right in [(0, 0), (12000, 0), (0, 0), (0, 12000)]:
+            packet = bytearray(64)
+            packet[:4] = bytes((1, 0, 9, 64))
+            packet[10] = 3 << 3
+            struct.pack_into("<HH", packet, 44, left, right)
+            os.write(write, packet)
+        a.read_reports(read, GLib.IO_IN)
+        self.assertEqual([call.args[5] & 3 for call in a.Frame.call_args_list if call.args[5] & 3], [1, 2])
+
+    def test_lost_steam_osk_close_cannot_delay_pin_indefinitely(self):
+        a = self.adapter
+        a.job, a.panel_epoch, a.retry = None, 0, 0
+        a.ready, a.verified_pin = False, None
+        a.chord.stock_open = True
+        a.game_running = False
+        start = self.enterContext(patch.object(bridge.subprocess, "Popen"))
+        self.enterContext(patch.object(bridge.GLib, "timeout_add"))
+        a.sync_profile()
+        start.assert_not_called()
+        self.clock.return_value = 10.85
+        a.poll_desktop_actions()
+        self.assertEqual(start.call_args.args[0][-2:], ["enter-after-osk", "10"])
+
+    def test_failed_enter_after_hide_requests_immediate_release(self):
+        a = self.adapter
+        a.job, a.panel_epoch, a.retry, a.enter_error = None, 0, 0, ""
+        a.ready, a.verified_pin = False, None
+        a.chord.last_desktop_osk = None
+        start = self.enterContext(patch.object(bridge.subprocess, "Popen"))
+        timeout = self.enterContext(patch.object(bridge.GLib, "timeout_add"))
+        job = start.return_value
+        job.poll.return_value = job.returncode = 1
+        job.communicate.return_value = (None, "Steam changed profiles")
+        a.sync_profile()
+        a.visible = False
+        a.panel_epoch += 1
+        a.sync_profile()
+        self.assertEqual([call.args[0][-1] for call in start.call_args_list], ["enter"])
+        timeout.call_args.args[1]()
+        self.assertEqual([call.args[0][-1] for call in start.call_args_list], ["enter", "leave"])
+
+    def test_hidden_panel_cancels_deferred_pin_and_cannot_reacquire(self):
+        a = self.adapter
+        a.job, a.panel_epoch, a.retry, a.enter_error = None, 0, 0, ""
+        a.ready = a.visible = False
+        a.verified_pin = None
+        a.game_running = False
+        a.props = Mock()
+        state = a.props.GetAll.return_value = a.chord._state.return_value
+        a.popup_guard = Mock()
+        a.chord.last_desktop_osk = None
+        a.next_mouse_check = 0
+        start = self.enterContext(patch.object(bridge.subprocess, "Popen"))
+        self.enterContext(patch.object(bridge.GLib, "timeout_add"))
+        self.enterContext(patch.object(bridge.mapping, "orphaned_index", return_value=None))
+        bridge.mapping.STATE.unlink()
+        a.visibility()
+        start.assert_not_called()
+        self.assertTrue(a.profile_waiting)
+        state["visible"] = False
+        self.clock.return_value += .05
+        a.visibility()
+        self.assertFalse(a.profile_waiting)
+        self.clock.return_value += 1
+        a.poll_desktop_actions()
+        start.assert_not_called()
+
     def test_profile_job_rechecks_latest_visibility_after_reopen(self):
         a = self.adapter
         a.job, a.panel_epoch, a.retry, a.enter_error = None, 0, 0, ""
@@ -284,6 +389,13 @@ class DesktopOskHandoff(unittest.TestCase):
         a.chord.b = False
         state = a.chord._state.return_value
         state.update(visible=False, active=False)
+        a.job = None
+        self.assertFalse(a.reopen_browser_field())  # The Desktop lease has not been restored.
+        bridge.mapping.STATE.unlink()
+        a.job = object()
+        self.assertFalse(a.reopen_browser_field())  # Steam can still be finishing the release.
+        a.chord._request.assert_not_called()
+        a.job = None
         self.assertTrue(a.reopen_browser_field())
         a.chord._request.assert_called_once_with(True)
         a.chord._request.reset_mock()
@@ -338,7 +450,8 @@ class DesktopOskHandoff(unittest.TestCase):
         a = self.adapter
         report = self.physical_reports()
         a.ready = False
-        a.job = Mock()
+        a.job = None
+        a.profile_waiting = True
         self.enterContext(patch.object(bridge.mapping, "desktop_source", return_value=(7, Path("vdf"))))
         self.app.return_value = bridge.mapping.DESKTOP
         report()
