@@ -2,6 +2,7 @@ pragma Singleton
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtCore
+import org.kde.plasma.workspace.dbus as DBus
 
 // One owner per keyboard. Locale and symbol pages may overlap while the layout loader
 // switches them; stacking independent Bindings would restore an obsolete custom palette.
@@ -9,6 +10,56 @@ QtObject {
     id: skin
     property Item keyboard: null
     readonly property bool presented: !!keyboard && keyboard.visible && !!keyboard.Window.window && keyboard.Window.window.visible
+    // Fullscreen Decktil uses a different Window and keeps its existing size.
+    property bool desktopMode: false
+    readonly property var desktopPanel: desktopMode && keyboard ? keyboard.Window.window : null
+    readonly property var breeze: desktopPanel && keyboard.style ? keyboard.style : null
+    readonly property string profileService: "local.deck.PlasmaKeyboard"
+    property int codexPanelLimit: 0
+    property int panelRequest: 0
+    readonly property real compactHeight: desktopPanel ? codexPanelLimit - Number(desktopPanel.padding ?? 0) * 2 : 0
+    readonly property bool compactPanel: breeze && compactHeight >= 150 &&
+        compactHeight < breeze.targetKeyboardHeight && keyboard.width > 0
+
+    function refreshPanelLimit() {
+        const request = ++panelRequest
+        if (!desktopPanel || !bridgeOwner.registered) {
+            codexPanelLimit = 0
+            return
+        }
+        DBus.SessionBus.asyncCall({ service: profileService, path: "/Pads", iface: profileService,
+            member: "CodexPanelLimit", signature: "()", arguments: [] }, reply => {
+            if (request === panelRequest && bridgeOwner.registered && desktopPanel)
+                codexPanelLimit = Number(reply.value.value ?? reply.value)
+        }, () => {
+            if (request === panelRequest)
+                codexPanelLimit = 0
+        })
+    }
+    onDesktopPanelChanged: Qt.callLater(refreshPanelLimit)
+    property DBus.DBusServiceWatcher geometryOwner: DBus.DBusServiceWatcher {
+        id: bridgeOwner
+        busType: DBus.BusType.Session
+        watchedService: skin.profileService
+        onRegisteredChanged: skin.refreshPanelLimit()
+    }
+    property DBus.SignalWatcher geometryNotifications: DBus.SignalWatcher {
+        busType: DBus.BusType.Session
+        service: skin.profileService
+        path: "/Pads"
+        iface: skin.profileService
+        function dbusCodexPanelLimitChanged() { skin.refreshPanelLimit() }
+    }
+    property Binding compactDesignWidth: Binding {
+        target: skin.breeze; property: "keyboardDesignWidth"; when: skin.compactPanel
+        // Qt computes rendered height from designWidth. Unlike maxHeight,
+        // adjusting the ratio does not scale the touch targets horizontally.
+        value: skin.compactPanel ? skin.breeze.keyboardDesignHeight * skin.keyboard.width / skin.compactHeight : 0
+    }
+    property Binding compactTopInset: Binding {
+        target: skin.breeze; property: "keyboardRelativeTopMargin"; when: skin.compactPanel
+        value: skin.compactPanel ? 14 / skin.compactHeight : 0
+    }
     property string preset: "default"
     property color backgroundStart: "#31363B"
     property color backgroundEnd: "#31363B"

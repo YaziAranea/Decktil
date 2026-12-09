@@ -32,6 +32,8 @@ class DesktopOskHandoff(unittest.TestCase):
         self.clock = self.enterContext(patch("time.monotonic", return_value=10.45))
         a = self.adapter = object.__new__(bridge.Bridge)
         a.paste_focus_epoch = 0
+        a.codex_panel_limit = 0
+        a.CodexPanelLimitChanged = Mock()
         a.profile_open_after = 0.0
         a.profile_waiting = False
         a.ready = a.visible = True
@@ -493,6 +495,26 @@ class DesktopOskHandoff(unittest.TestCase):
             reply.assert_called_with(False)
             a.ConfirmEmpty(17, True, reply, Mock())
             lookup.assert_called_once()
+
+    def test_compact_limit_only_from_kwin_for_focused_codex(self):
+        a = self.adapter
+        a.popup_guard = Mock(active=True)
+        a.popup_guard.bus.get_name_owner.return_value = ":1.42"
+        a.focus_window = ("codex-id", 7, True)
+        for sender, wid, value in ((":untrusted", "codex-id", 200), (":1.42", "old-id", 200),
+                                   (":1.42", "codex-id", 149), (":1.42", "codex-id", 9000)):
+            a.SetCodexPanelLimit(wid, value, sender=sender)
+            self.assertEqual(a.CodexPanelLimit(), 0)
+        a.CodexPanelLimitChanged.assert_not_called()
+        a.SetCodexPanelLimit("codex-id", 200, sender=":1.42")
+        self.assertEqual(a.CodexPanelLimit(), 200)
+        a.CodexPanelLimitChanged.assert_called_once_with()
+        a.SetCodexPanelLimit("codex-id", 200, sender=":1.42")
+        a.CodexPanelLimitChanged.assert_called_once_with()
+        a.FocusWindow("chrome-id", 8, False, sender=":1.42")
+        a.SetCodexPanelLimit("chrome-id", 244, sender=":1.42")
+        self.assertEqual(a.CodexPanelLimit(), 0)
+        self.assertEqual(a.CodexPanelLimitChanged.call_count, 2)
 
     def test_window_change_authenticates_kwin_and_invalidates_old_press(self):
         a = self.adapter

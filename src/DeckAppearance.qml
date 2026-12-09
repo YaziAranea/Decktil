@@ -6,6 +6,7 @@ import "../DecktilStyle" as SharedStyle
 QtObject {
     id: skin
     required property Item layout
+    property bool desktopMode: false
     property var keyboard: null
     readonly property var palette: SharedStyle.Palette
     readonly property bool presented: !!layout && layout.visible && !!layout.Window.window && layout.Window.window.visible
@@ -74,6 +75,7 @@ QtObject {
     onPresentedChanged: if (presented) Qt.callLater(refresh)
     function refresh() {
         keyboard = findKeyboard()
+        palette.desktopMode = skin.desktopMode
         palette.keyboard = keyboard || layout
         palette.reload()
         if (usingSkin) Qt.callLater(decorate)

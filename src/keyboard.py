@@ -314,7 +314,8 @@ def generate_layouts(*, gaming=False):
             game_host = "; gamePanel: decktilGamePanel" if gaming else ""
             additions = [
                 "id: deckLayout",
-                "property QtObject deckAppearance: DeckAppearance { layout: deckLayout }",
+                "property QtObject deckAppearance: DeckAppearance { layout: deckLayout; desktopMode: "
+                + ("false" if gaming else "true") + " }",
                 f"property QtObject deckSelector: DeckSelector {{ layout: deckLayout; typingScale: {scale}{game_host} }}",
             ]
             if source.name == "main.qml":

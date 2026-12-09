@@ -94,6 +94,7 @@ class Bridge(dbus.service.Object):
         self.field_return = BrowserFieldReturn(bus, self.reopen_browser_field)
         self.popup_guard = SteamPopupGuard(bus)
         self.focus_window = None
+        self.codex_panel_limit = 0
         self.props = self.chord.properties
         self.fd = None
         self.steam_pid = None
@@ -226,7 +227,29 @@ class Bridge(dbus.service.Object):
         if self.focus_window != window:
             self.paste_focus_epoch += 1
             self.focus_window = window
+            self.update_codex_panel_limit(0)
             self.cancel_erase()
+
+    @dbus.service.signal(INTERFACE, signature="")
+    def CodexPanelLimitChanged(self):
+        """Refresh the desktop keyboard's layout for the focused app."""
+
+    def update_codex_panel_limit(self, height):
+        if height != self.codex_panel_limit:
+            self.codex_panel_limit = height
+            self.CodexPanelLimitChanged()
+
+    @dbus.service.method(INTERFACE, in_signature="si", out_signature="", sender_keyword="sender")
+    def SetCodexPanelLimit(self, window_id, height, sender=None):
+        if sender != self.popup_guard.bus.get_name_owner("org.kde.KWin"):
+            return
+        if self.focus_window and self.focus_window[0] == window_id and self.focus_window[2]:
+            value = int(height)
+            self.update_codex_panel_limit(value if 150 <= value <= 4096 else 0)
+
+    @dbus.service.method(INTERFACE, in_signature="", out_signature="i")
+    def CodexPanelLimit(self):
+        return self.codex_panel_limit if self.popup_guard.active and not (self.locked or self.in_game) else 0
 
     @dbus.service.method(INTERFACE, in_signature="ib", out_signature="b", async_callbacks=("reply", "error"))
     def ConfirmEmpty(self, serial, paragraph_marker, reply, error):
@@ -354,6 +377,7 @@ class Bridge(dbus.service.Object):
                 self.stop_input()
 
     def close_device(self):
+        self.update_codex_panel_limit(0)
         self.field_return.cancel()
         self.panel_epoch += 1
         self.popup_guard.set_enabled(False)
@@ -482,6 +506,7 @@ class Bridge(dbus.service.Object):
         self.locked = bool(locked)
         self.PersonalChanged()
         if self.locked:
+            self.update_codex_panel_limit(0)
             self.field_return.cancel()
             self.popup_guard.set_enabled(False)
         self.chord.reset()
@@ -654,6 +679,7 @@ class Bridge(dbus.service.Object):
         self.panel_epoch += 1
         self.PersonalChanged()
         if native:
+            self.update_codex_panel_limit(0)
             self.field_return.cancel()
             self.chord.reset()
             self.stop_input()
