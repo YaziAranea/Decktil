@@ -85,6 +85,70 @@ def _wait_for_reports(usb, old_number):
     raise RecoveryError("not_returned")
 
 
+class TouchProbe:
+    """Keep only whether each pad reported a new contact; never keep input data."""
+    def __init__(self):
+        self.previous = None
+        self.seen = 0
+
+    def observe(self, report):
+        if len(report) != 64 or report[:4] != b"\x01\x00\x09\x40":
+            return
+        contacts = (report[10] >> 3) & 3
+        if self.previous is not None:
+            self.seen |= contacts & ~self.previous
+        self.previous = contacts
+
+    def result(self):
+        return {"reports": self.previous is not None, "left": bool(self.seen & 1),
+                "right": bool(self.seen & 2)}
+
+
+def probe_trackpads(allowed, duration=6.0):
+    """Read a separate hidraw descriptor; no Steam input, resets, or device writes."""
+    if not allowed():
+        raise RecoveryError("probe_context")
+    try:
+        node = _input_node(_controller())
+        if not node:
+            raise RecoveryError("not_found")
+        probe = TouchProbe()
+        # hidraw queues reports independently for each open descriptor.
+        with os.fdopen(os.open(node, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC),
+                       "rb", buffering=0) as stream:
+            deadline = time.monotonic() + duration
+            next_check = 0.0
+            while probe.seen != 3:
+                now = time.monotonic()
+                if now >= deadline:
+                    break
+                if now >= next_check:
+                    if not allowed():
+                        raise RecoveryError("probe_context")
+                    now = time.monotonic()
+                    next_check = now + .25
+                    if now >= deadline:
+                        break
+                if not select.select([stream], [], [], min(deadline - now, next_check - now))[0]:
+                    continue
+                try:
+                    report = stream.read(64)
+                except BlockingIOError:
+                    continue
+                if report is None:  # Another report is not yet available.
+                    continue
+                if not report:
+                    raise RecoveryError("probe_disconnected")
+                probe.observe(report)
+        if not allowed():
+            raise RecoveryError("probe_context")
+        return probe.result()
+    except PermissionError:
+        raise RecoveryError("permission") from None
+    except OSError:
+        raise RecoveryError("probe_disconnected") from None
+
+
 def reset_trackpads():
     """Return once the restarted controller sends input; raise RecoveryError otherwise."""
     try:

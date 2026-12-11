@@ -19,6 +19,10 @@ state = json.loads(state_file.read_text())
 args = sys.argv[1:]
 if args == ['status']:
     print(json.dumps(state))
+elif args == ['check-trackpads']:
+    with state_file.with_name('probe-attempts').open('a') as attempts:
+        print('probe', file=attempts)
+    print(json.dumps(dict(reports=True, left=False, right=True)))
 elif args == ['reset-trackpads']:
     with state_file.with_name('reset-attempts').open('a') as attempts:
         print('reset', file=attempts)
@@ -102,6 +106,16 @@ def private_session(root):
     assert window.lang == 0 and window.state["installation"] == "missing"
     attempts = root / "reset-attempts"
     assert has_text(window.t("trackpad_hint")) and not attempts.exists()
+    probe_attempts = root / "probe-attempts"
+    click("trackpad_help")
+    assert has_text(window.t("trackpad_instructions")) and not probe_attempts.exists()
+    click("trackpad_check")
+    assert window.pending and has_text(window.t("trackpad_checking"))
+    finish()
+    assert probe_attempts.read_text().splitlines() == ["probe"] and not attempts.exists()
+    assert has_text(window.t("trackpad_left") + ": " + window.t("trackpad_touch_missing"))
+    assert has_text(window.t("trackpad_right") + ": " + window.t("trackpad_touch_seen"))
+    click("back")
     click("trackpad_reset")
     assert window.pending and has_text(window.t("trackpad_resetting"))
     window.reset_trackpads()  # A second activation while the command is pending.

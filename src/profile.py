@@ -121,18 +121,25 @@ def selected_path(index, app_id):
     return None
 
 DESKTOP_LOADED = re.compile(r"Loaded Config for [^:]*?Path for App ID (\d+), Controller (\d+): (.+)")
-def desktop_source():
+def desktop_source(wanted_index=None):
+    seen = set()
     for line in recent_log("controller_ui.txt"):
         match = DESKTOP_LOADED.search(line)
-        if match and int(match[1]) == DESKTOP:
-            path = (ROOT / match[3]).resolve()
-            # A fresh Deck may use Valve's stock desktop layout. For custom
-            # layouts derive only from the Neptune layout actually selected.
-            if path == (ROOT / "controller_base/desktop_neptune.vdf").resolve() or (
-                path.parent.name == str(DESKTOP) and path.name == "controller_neptune.vdf"
-            ):
-                return int(match[2]), path
-            break
+        if not match or int(match[1]) != DESKTOP:
+            continue
+        index = int(match[2])
+        if (wanted_index is not None and index != wanted_index) or index in seen:
+            continue
+        # The latest load wins per controller: skip an unrelated controller,
+        # but never resurrect an older Neptune layout for the same controller.
+        seen.add(index)
+        path = (ROOT / match[3]).resolve()
+        # A fresh Deck may use Valve's stock desktop layout. For custom
+        # layouts derive only from the Neptune layout actually selected.
+        if path == (ROOT / "controller_base/desktop_neptune.vdf").resolve() or (
+            path.parent.name == str(DESKTOP) and path.name == "controller_neptune.vdf"
+        ):
+            return index, path
     raise RuntimeError("No current Steam Desktop Neptune layout found. Save a personal Desktop Layout in Steam first.")
 
 
@@ -338,12 +345,12 @@ def forced_profile():
     return None
 
 
-def orphaned_index():
+def orphaned_index(wanted_index=None):
     """Find our held-over helper mapping while the calling bridge has a hidden panel."""
     try:
         if KEYBOARD is None or not steam_pid() or running_game():
             return None
-        index, _ = desktop_source()
+        index, _ = desktop_source(wanted_index)
         if (active_app(index) == KEYBOARD
                 and selected_path(index, KEYBOARD) == TEMPLATE.resolve()
                 and forced_profile() in (None, 0, KEYBOARD)):
@@ -362,7 +369,7 @@ def restore_desktop(index):
             raise RuntimeError("Steam did not restore its desktop mapping")
     finally:
         force(0)
-    if not wait_for(index, DESKTOP, 0.24) and orphaned_index() == index:
+    if not wait_for(index, DESKTOP, 0.24) and orphaned_index(index) == index:
         raise RuntimeError("Steam returned to the hidden keyboard mapping")
 
 
@@ -388,9 +395,9 @@ def release():
             if not running_game() and not wait_for(index, DESKTOP, 0.18):
                 displaced = (active_app(index) == STEAM_UI and
                              osk_displaced(index, window_start, True))
-                if displaced or orphaned_index() == index:
+                if displaced or orphaned_index(index) == index:
                     restore_desktop(index)
-        elif orphaned_index() == index:
+        elif orphaned_index(index) == index:
             restore_desktop(index)
     STATE.unlink(missing_ok=True)
 

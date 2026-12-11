@@ -965,9 +965,41 @@ def remove(state):
     print("Use Manage → Remove non-Steam game. Your desktop controller layout was not edited.")
 
 
+def check_trackpads():
+    from controller_recovery import RecoveryError, probe_trackpads
+
+    if os.geteuid() == 0 or not desktop_session() or os.environ.get("GAMESCOPE_WAYLAND_DISPLAY"):
+        raise RecoveryError("probe_context")
+    try:
+        import dbus
+    except ImportError:
+        raise RecoveryError("probe_context") from None
+    try:
+        # Use the same read-only screen-lock signal source as the desktop bridge.
+        bus = dbus.SessionBus(private=True)
+    except dbus.DBusException:
+        raise RecoveryError("probe_context") from None
+
+    try:
+        screen = bus.get_object("org.freedesktop.ScreenSaver", "/ScreenSaver", introspect=False)
+        profile = module(PACKAGE / "src/profile.py")
+        # Reading the Steam registry is only a guard; never issue a Steam command.
+        def allowed():
+            try:
+                return (not screen.GetActive(dbus_interface="org.freedesktop.ScreenSaver", timeout=.25)
+                        and not (profile.steam_pid() and profile.running_game()))
+            except (dbus.DBusException, OSError, ValueError):
+                return False
+        return probe_trackpads(allowed)
+    except (dbus.DBusException, OSError, KeyError, ValueError):
+        raise RecoveryError("probe_context") from None
+    finally:
+        bus.close()
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("prepare", "bind", "enable", "remove", "status", "mode", "disable", "personal", "chrome", "reset-trackpads"))
+    parser.add_argument("action", choices=("prepare", "bind", "enable", "remove", "status", "mode", "disable", "personal", "chrome", "reset-trackpads", "check-trackpads"))
     parser.add_argument("selection", nargs="?")
     args=parser.parse_args()
     choices = {"mode": ("plasma", "steam"), "personal": ("on", "off", "clear"), "chrome": ("on", "off")}
@@ -981,6 +1013,13 @@ def main():
         return
     if args.action == "status":
         print(json.dumps(status(load_manifest()), ensure_ascii=False))
+        return
+    if args.action == "check-trackpads":
+        from controller_recovery import RecoveryError
+        try:
+            print(json.dumps(check_trackpads()))
+        except RecoveryError as error:
+            sys.exit(error.code)
         return
     STATE_DIR.mkdir(mode=0o700,parents=True,exist_ok=True)
     with (STATE_DIR/"setup.lock").open("a") as lock:

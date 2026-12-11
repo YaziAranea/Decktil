@@ -32,6 +32,31 @@ class ControllerResetCommandTests(unittest.TestCase):
             reset.assert_called_once_with()
 
 
+class ControllerProbeCommandTests(unittest.TestCase):
+    def test_check_only_reads_and_does_not_create_state(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory) / "untouched"
+            result = {"reports": True, "left": False, "right": True}
+            out = io.StringIO()
+            with patch.object(setup, "STATE_DIR", state), patch.object(sys, "argv", ["setup.py", "check-trackpads"]), \
+                    patch.object(setup, "check_trackpads", return_value=result) as check, \
+                    patch("controller_recovery.reset_trackpads") as reset, contextlib.redirect_stdout(out):
+                setup.main()
+            self.assertEqual(json.loads(out.getvalue()), result)
+            check.assert_called_once_with()
+            reset.assert_not_called()
+            self.assertFalse(state.exists())
+
+    def test_x11_is_rejected_before_opening_dbus_or_hidraw(self):
+        from controller_recovery import RecoveryError
+        with patch.object(os, "geteuid", return_value=1000), \
+                patch.object(setup, "desktop_session", return_value=False), \
+                patch("controller_recovery.probe_trackpads") as probe:
+            with self.assertRaisesRegex(RecoveryError, "^probe_context$"):
+                setup.check_trackpads()
+        probe.assert_not_called()
+
+
 def shortcut(target, name, appid):
     def field(kind,key,data):
         return bytes([kind])+key.encode()+b"\0"+data

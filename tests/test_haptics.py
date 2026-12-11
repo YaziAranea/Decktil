@@ -68,6 +68,37 @@ class TrackpadHaptics(unittest.TestCase):
             path.write_text('"keyboard_haptic_preset" "invalid"')
             self.assertEqual(haptics.steam_keyboard_preset(userdata), haptics.PRESETS[2])
 
+    def test_other_broken_profiles_do_not_override_a_valid_preset(self):
+        with tempfile.TemporaryDirectory() as directory:
+            userdata = Path(directory)
+            valid, bad, stale, unreadable = [userdata / n / "config/localconfig.vdf" for n in "1234"]
+            for path in (valid, bad, stale, unreadable):
+                path.parent.mkdir(parents=True)
+            bad.write_text('"keyboard_haptic_preset" "bad"\n')
+            stale.symlink_to(stale.with_name("missing.vdf"))
+            unreadable.write_text('"keyboard_haptic_preset" "3"\n')
+            os.utime(bad, (2, 2))
+            os.utime(unreadable, (3, 3))
+            real_open = Path.open
+            def open_config(path, *args, **kwargs):
+                if path == unreadable:
+                    raise PermissionError("Unreadable account")
+                return real_open(path, *args, **kwargs)
+            custom = json.dumps({"eHapticType": 2, "unIntensity": 4, "ndBGain": -24})
+            for config, expected in (
+                ('"keyboard_haptic_preset" "0"\n', None),
+                ('"keyboard_haptic_preset" "10"\n"keyboard_haptic_custom" ' + json.dumps(custom) + "\n",
+                 haptics.PRESETS[2]._replace(gain_db=-24)),
+            ):
+                with self.subTest(expected=expected):
+                    valid.write_text(config)
+                    os.utime(valid, (1, 1))
+                    with patch.object(Path, "open", open_config):
+                        self.assertEqual(haptics.steam_keyboard_preset(userdata), expected)
+            valid.unlink()
+            with patch.object(Path, "open", open_config):
+                self.assertEqual(haptics.steam_keyboard_preset(userdata), haptics.PRESETS[2])
+
     def test_presets_make_distinct_short_pulses(self):
         hover = haptics.TICK
         previous_power = 0

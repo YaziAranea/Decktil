@@ -98,6 +98,26 @@ COPY = {
     "shortcut_help": ("Ярлыка нет в библиотеке", "The shortcut is missing"),
     "back": ("Назад", "Back"),
     "refresh": ("Проверить снова", "Check again"),
+    "trackpad_help": ("Пропал трекпад?", "Trackpad not responding?"),
+    "trackpad_check": ("Проверить оба трекпада", "Check both trackpads"),
+    "trackpad_instructions": (
+        "Запусти проверку и по очереди проведи пальцем по каждому трекпаду. Отпускай палец между касаниями.",
+        "Start the check, then swipe once on each trackpad. Lift your finger before each swipe."),
+    "trackpad_checking": ("Проведи по обоим трекпадам. Проверка до 6 секунд…",
+                          "Swipe on both trackpads. Checking for up to 6 seconds…"),
+    "trackpad_left": ("Левый", "Left"),
+    "trackpad_right": ("Правый", "Right"),
+    "trackpad_touch_seen": ("новое касание получено", "new touch detected"),
+    "trackpad_touch_missing": ("новое касание не замечено", "no new touch detected"),
+    "trackpad_no_reports": ("Контроллер не прислал данных за время проверки.",
+                           "No controller reports arrived during the check."),
+    "trackpad_probe_scope": ("Проверяются касания, а не прокрутка или режим Steam. Настройки не меняются.",
+                            "Checks touch input, not scrolling or Steam's layout. No settings are changed."),
+    "trackpad_probe_failed": ("Не удалось запустить проверку.", "Could not run the trackpad check."),
+    "trackpad_error_probe_context": ("Проверка доступна на разблокированном рабочем столе KDE Wayland без запущенной игры.",
+                                    "Check trackpads on an unlocked KDE Wayland desktop with no game running."),
+    "trackpad_error_probe_disconnected": ("Контроллер отключился или устройство недоступно для чтения.",
+                                         "The controller disconnected or could not be read."),
     "trackpad_reset": ("Перезапустить трекпады", "Restart trackpads"),
     "trackpad_hint": ("Встроенный контроллер ненадолго отключится.", "The built-in controller will briefly disconnect."),
     "trackpad_resetting": ("Перезапускаем встроенный контроллер…", "Restarting the built-in controller…"),
@@ -245,6 +265,8 @@ class KeyboardWindow(Gtk.ApplicationWindow):
         self.appearance_draft = {}
         self.appearance_custom = {}
         self.error = None
+        self.trackpad_result = None
+        self.trackpad_probe_error = None
         self.trackpad_notice = "trackpad_hint"
         self.pending = None
         self.busy_text = ""
@@ -378,6 +400,45 @@ class KeyboardWindow(Gtk.ApplicationWindow):
     def switch(self, mode):
         self.perform(["mode", mode], "switch_" + mode, "choose")
 
+    def check_trackpads(self):
+        if self.pending:
+            return
+        self.trackpad_result = self.trackpad_probe_error = None
+
+        def finished(ok, output, detail):
+            if ok:
+                try:
+                    result = json.loads(output)
+                    if not isinstance(result, dict) or any(
+                            type(result.get(key)) is not bool for key in ("reports", "left", "right")):
+                        raise ValueError("Unexpected trackpad result")
+                    self.trackpad_result = result
+                except ValueError:
+                    self.trackpad_probe_error = "trackpad_probe_failed"
+            else:
+                key = "trackpad_error_" + detail.strip()
+                self.trackpad_probe_error = key if key in COPY else "trackpad_probe_failed"
+            self.render()
+        self.run(["check-trackpads"], "trackpad_checking", finished)
+
+    def trackpads_page(self):
+        box = self.card("trackpad_help")
+        box.add(label(self.t("trackpad_instructions")))
+        box.add(label(self.t("trackpad_probe_scope"), "deck-caption"))
+        if self.trackpad_probe_error:
+            box.add(label(self.t(self.trackpad_probe_error)))
+        if self.trackpad_result:
+            if self.trackpad_result["reports"]:
+                for side in ("left", "right"):
+                    key = "trackpad_touch_seen" if self.trackpad_result[side] else "trackpad_touch_missing"
+                    box.add(label(self.t("trackpad_" + side) + ": " + self.t(key), "deck-setting-title"))
+            else:
+                box.add(label(self.t("trackpad_no_reports"), "deck-setting-title"))
+        actions = (self.button("trackpad_check", self.check_trackpads, primary=True),
+                   self.button("back", lambda: self.navigate("choose"), flat=True))
+        self.actions(box, *actions)
+        box.set_sensitive(not self.pending)
+
     def reset_trackpads(self):
         if self.pending:
             return
@@ -460,9 +521,11 @@ class KeyboardWindow(Gtk.ApplicationWindow):
             reset = self.button("trackpad_reset", self.reset_trackpads)
             reset.set_sensitive(not self.pending)
             reset.get_accessible().set_description(self.t("trackpad_hint"))
-            controls.pack_start(reset, False, False, 0)
-            controls.pack_start(label(self.t(self.trackpad_notice), "deck-caption"), True, True, 0)
+            help_button = self.button("trackpad_help", lambda: self.navigate("trackpads"))
+            help_button.set_sensitive(supported and not self.pending)
+            self.actions(controls, help_button, reset)
             self.body.pack_start(controls, False, False, 0)
+            self.body.pack_start(label(self.t(self.trackpad_notice), "deck-caption"), False, False, 0)
 
         if self.page == "choose" and keyboards and supported:
             summary = Gtk.Grid(row_spacing=4, column_spacing=16)
@@ -487,6 +550,8 @@ class KeyboardWindow(Gtk.ApplicationWindow):
             self.personal_page()
         elif self.page == "chrome":
             self.chrome_page()
+        elif self.page == "trackpads":
+            self.trackpads_page()
         elif showing_setup:
             self.setup_page()
         elif self.state and self.state["installation"] == "unmanaged":

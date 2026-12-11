@@ -82,6 +82,54 @@ class TemplateMigration(unittest.TestCase):
             self.assertEqual(digest.read_text(), hashlib.sha256(expected.encode()).hexdigest())
 
 
+class MultiControllerHistory(unittest.TestCase):
+    def test_foreign_controller_does_not_block_deck_restoration(self):
+        stock = "controller_base/desktop_neptune.vdf"
+        xbox = "controller_base/desktop_xboxone.vdf"
+        deck = f"Loaded Config for Local Selection Path for App ID {profile.DESKTOP}, Controller 2: {stock}"
+        other = f"Loaded Config for Local Selection Path for App ID {profile.DESKTOP}, Controller 3: {xbox}"
+        helper = 0x80001234
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            template = root / "deck_keyboard.vdf"
+            lease = root / "lease.json"
+            owned = f"Loaded Config for Local Selection Path for App ID {helper}, Controller 2: {template}"
+            pin = f"OnFocusWindowChanged URL Forcing to window type: k_EWindowTypeGame, {helper}"
+            active = f"Queueing activation for controller: 2 app: {helper}"
+            for leased in (False, True):
+                for order in ((other, deck), (deck, other)):
+                    with self.subTest(leased=leased, order=order):
+                        if leased:
+                            lease.write_text('{"pid":99,"index":2}')
+                        rows = [pin, owned, *order]
+                        def logs(name):
+                            return iter([active] if name == "controller.txt" else rows)
+                        with patch.multiple(profile, ROOT=root, KEYBOARD=helper, TEMPLATE=template, STATE=lease), \
+                                patch.object(profile, "steam_pid", return_value=99), \
+                                patch.object(profile, "recent_log", side_effect=logs), \
+                                patch.object(profile, "running_game", return_value=False), \
+                                patch.object(profile, "force") as force, \
+                                patch.object(profile, "wait_for", side_effect=lambda i, a, t=1.6: t != .18):
+                            self.assertEqual(profile.desktop_source(), (2, root / stock))
+                            self.assertEqual(profile.orphaned_index(2), 2)
+                            self.assertIsNone(profile.orphaned_index(3))
+                            profile.release()
+                        expected = [call(profile.DESKTOP), call(0)]
+                        self.assertEqual(force.call_args_list, ([call(0)] if leased else []) + expected)
+                        self.assertFalse(lease.exists())
+
+    def test_newer_foreign_layout_for_same_index_shadows_stale_neptune(self):
+        stock = "controller_base/desktop_neptune.vdf"
+        def row(index, path):
+            return f"Loaded Config for Local Selection Path for App ID {profile.DESKTOP}, Controller {index}: {path}"
+        rows = [row(2, "controller_base/desktop_xboxone.vdf"), row(2, stock), row(7, stock)]
+        with patch.object(profile, "recent_log", side_effect=lambda _: iter(rows)):
+            self.assertEqual(profile.desktop_source()[0], 7)
+            with self.assertRaisesRegex(RuntimeError, "No current Steam Desktop Neptune layout"):
+                profile.desktop_source(2)
+
+
 class ProfileRecovery(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

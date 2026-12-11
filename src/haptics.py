@@ -4,6 +4,7 @@ import json
 import logging
 from pathlib import Path
 import re
+import stat
 import struct
 import time
 from typing import NamedTuple
@@ -43,10 +44,16 @@ log = logging.getLogger(__name__)
 def steam_keyboard_preset(userdata=None):
     if userdata is None:
         userdata = Path.home() / ".steam/steam/userdata"
-    try:
-        files = sorted(userdata.glob("*/config/localconfig.vdf"),
-                       key=lambda p: p.stat().st_mtime, reverse=True)
-        for path in files:
+    files = []
+    for path in userdata.glob("*/config/localconfig.vdf"):
+        try:
+            info = path.stat()
+        except OSError:
+            continue
+        if stat.S_ISREG(info.st_mode):
+            files.append((info.st_mtime_ns, path))
+    for _, path in sorted(files, key=lambda entry: entry[0], reverse=True):
+        try:
             options = {}
             with path.open(errors="replace") as config:
                 for line in config:
@@ -64,8 +71,9 @@ def steam_keyboard_preset(userdata=None):
                 if kind in (0, 1, 2):
                     return selection_pulse(kind, max(0, min(4, int(custom["unIntensity"]))),
                                            max(-24, min(6, int(custom["ndBGain"]))))
-    except (OSError, KeyError, ValueError, TypeError):
-        pass
+        except (OSError, KeyError, ValueError, TypeError, OverflowError):
+            # One corrupt or inaccessible account must not mask a valid preset.
+            continue
     return PRESETS[2]
 
 
