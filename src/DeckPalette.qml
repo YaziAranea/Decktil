@@ -138,6 +138,11 @@ QtObject {
         function linear(value) { return value <= 0.04045 ? value / 12.92 : Math.pow((value + 0.055) / 1.055, 2.4) }
         return 0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
     }
+    function digitTone(base) {
+        return Qt.tint(base, translucent(accentColor, 0.12))
+    }
+    readonly property var digitHintStyle: usingSkin ? hintStyle(digitTone(keyStart), digitTone(keyEnd))
+        : hintStyle(digitTone(theme ? theme.normalKeyBackgroundColor : systemColors.button))
     readonly property var keyHintStyle: usingSkin ? hintStyle(keyStart, keyEnd)
         : hintStyle(theme ? theme.normalKeyBackgroundColor : systemColors.button)
     readonly property var pressedKeyHintStyle: usingSkin

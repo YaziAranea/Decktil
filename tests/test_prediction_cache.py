@@ -141,7 +141,9 @@ KeyboardLayout {
                         self.assertRegex(body, r"DeckPasteKey \{[^}]*\}\s+HideKeyboardKey \{")
                         self.assertEqual(body.count("DeckNumberRow {"), int(name == "main.qml"))
                     suggestions = "DeckGameWordRow" if gaming else "DeckWordRow"
-                    self.assertIn(suggestions + " {", (output / "main.qml").read_text())
+                    main = (output / "main.qml").read_text()
+                    self.assertLess(main.index(suggestions + " {"), main.index("DeckNumberRow {"))
+                    self.assertLess(main.index("DeckNumberRow {"), main.index("KeyboardRow {"))
 
     def test_morphology_cache_and_language_fallback(self):
         with tempfile.TemporaryDirectory() as directory:

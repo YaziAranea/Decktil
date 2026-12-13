@@ -726,13 +726,13 @@ class AppearancePage(Gtk.Box):
         gradient(cr, (0, 0, width, height, 14), bg_a, bg_b, direction, width)
         ru = self.session["preview_lang"] == 0
         digits = self.saved_number_row if self.comparing else self.number_row.get_active()
-        rows = [("йцукенгшщзх", "`@#$ё^_[]=×"), ("фывапролджэ", "&%\\*+₽°<>:'"),
-                ("⇧ячсмитьбю⌫", " !?©—/•ъ«» ")] if ru else [
-                    ("qwertyuiop", "`@é®™¥üíö%"), ("asdfghjkl", "áßď#ğ[]“”"), ("⇧zxcvbnm⌫", " ž×ç/•ñ— ")]
+        rows = [("йцукенгшщзх", "[]{}ё<>/\\|="), ("фывапролджэ", "@#₽_&-+();—"),
+                ("⇧ячсмитьбю⌫", " *\"':!?ъ«» ")] if ru else [
+                    ("qwertyuiop", "[]{}<>/\\|="), ("asdfghjkl", "@#$_&-+()"), ("⇧zxcvbnm⌫", " *\"':;!? ")]
         if digits:
             rows.insert(0, ("1234567890", '!"№;%:?*()' if ru else "!@#$%^&*()"))
         else:
-            rows[0] = (rows[0][0], "1234ё67890×" if ru else "1234567890")
+            rows[0] = (rows[0][0], "1234ё67890=" if ru else "1234567890")
         padding, gap = 7, 4
         step = (height - 2 * padding + gap) / (len(rows) + 1.74)
         key_h = step - gap
@@ -763,6 +763,8 @@ class AppearancePage(Gtk.Box):
                 foreground = contrast_ink(accent)
             elif kind == "word":
                 a, b = mix(first, bg_a, .56), mix(last, bg_a, .56)
+            elif value.isdigit() and not pressed:
+                a, b = mix(first, accent, .12), mix(last, accent, .12)
             elif kind == "fn":
                 a, b = mix(first, accent, .16), mix(last, accent, .16)
             if pressed:
@@ -777,7 +779,7 @@ class AppearancePage(Gtk.Box):
                 cr.stroke()
             size = 13 if kind == "word" else 12 if kind == "space" or len(value) > 1 else 16
             size = max(9, min(size * style["labelSize"] / 100, h * .8, (w-4) / (.7 * len(value))))
-            text(value, x+w/2, y+(h-lift)/2, size, foreground)
+            text(value, x+w/2, y+(h-lift)/2, size, foreground, bold=value.isdigit())
             if kind == "space":
                 fill(cr, (x+w*.35, y+h-lift-4, w*.3, 1.6, 1), accent)
             if hint.strip() and style["showHints"]:

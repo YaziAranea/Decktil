@@ -68,33 +68,36 @@ Item {
         function test_language_and_punctuation_families() {
             for (const shown of [true, false])
                 compare(Alternates.keys(".", "!.?", shown), [".", ",", "?", "!", "…", ":", ";"])
-            compare(Alternates.keys("б", [], true), ["б", "«", "“", "‘"])
-            compare(Alternates.keys("ю", [], true), ["ю", "»", "”", "’"])
+            compare(Alternates.keys("б", [], true), ["б", "«", "“"])
+            compare(Alternates.keys("ю", [], true), ["ю", "»", "”"])
             compare(Alternates.hint("е", Alternates.keys("е", "её", false), true), "Ё")
             compare(Alternates.hint("ь", Alternates.keys("ь", "ьъ", true), true), "Ъ")
             compare(Alternates.keys(",", [], true), [])
             const options = Alternates.keys("e", "êe3ëèé", true)
-            compare(options, ["e", "é", "è", "ê", "ë"])
-            compare(Alternates.hint("e", options, true), "É")
-            for (const symbol of ["r", "t", "y"])
-                verify(Alternates.hint(symbol, Alternates.keys(symbol, [], true), false).length > 0)
+            compare(options, ["e", "{", "[", "("])
+            compare(Alternates.hint("e", options, true), "{")
+            // A letter outside the supported alphabets keeps its layout's variants.
+            compare(Array.from(Alternates.keys("ç", "çćč", true)), ["ç", "ć", "č"])
         }
         function test_every_letter_has_a_stationary_choice() {
             // Plasma's Russian page has 31 letter keys. Ё and ъ are under е and ь.
-            const rows = ["йцукенгшщзх", "фывапролджэ", "ячсмитьбю",
-                          "qwertyuiop", "asdfghjkl", "zxcvbnm"]
+            const rows = [
+                { letters: "йцукенгшщзх", hints: "[]{}ё<>/\\|=", compact: "1234ё67890=" },
+                { letters: "фывапролджэ", hints: "@#₽_&-+();—" },
+                { letters: "ячсмитьбю", hints: "*\"':!?ъ«»" },
+                { letters: "qwertyuiop", hints: "[]{}<>/\\|=", compact: "1234567890" },
+                { letters: "asdfghjkl", hints: "@#$_&-+()" },
+                { letters: "zxcvbnm", hints: "*\"':;!?" }
+            ]
             const native = { "е": "её", "ь": "ьъ", e: "êe3ëèé", r: "ŕr4ř",
                              t: "ţt5ŧť", y: "ÿy6ýŷ", l: "ĺŀłļľl" }
-            // Already-visible hints in the previous release, including Qt's own variants.
-            const previous = { "е": "ё", "ь": "ъ", "р": "₽", "ж": ":", "э": "'",
-                               "б": "«", "ю": "»", "м": "—", "и": "/", "х": "×",
-                               a: "á", c: "ç", d: "ď", e: "é", g: "ğ", i: "í",
-                               k: "“", l: "”", m: "—", n: "ñ", o: "ö", r: "ŕ",
-                               s: "ß", t: "ţ", u: "ü", v: "/", x: "×", y: "ÿ", z: "ž" }
             for (const shown of [true, false]) {
                 letter.numberRow = shown
                 for (const row of rows) {
-                    for (const symbol of row) {
+                    const expected = !shown && row.compact ? row.compact : row.hints
+                    compare(expected.length, row.letters.length)
+                    for (let i = 0; i < row.letters.length; ++i) {
+                        const symbol = row.letters[i]
                         letter.text = symbol
                         letter.nativeKeys = native[symbol] || []
                         const options = letter.effectiveAlternativeKeys
@@ -102,16 +105,15 @@ Item {
                         verify(options.length > 0, description)
                         compare(new Set(options).size, options.length, description)
                         verify(!options.includes(symbol), description)
-                        for (const variant of letter.nativeKeys) {
-                            if (variant !== symbol && !(shown && /[0-9]/.test(variant)))
-                                verify(options.includes(variant), description + ": " + variant)
-                        }
+                        // Native accents and digit shortcuts must not leak into the curated menu.
+                        compare(letter.alternativeKeys, Alternates.keys(symbol, [], shown), description)
+                        if (shown)
+                            verify(!/[0-9]/.test(options.join("")), description)
+                        verify(options.includes(row.hints[i]), description)
                         const hint = Alternates.hint(symbol, letter.alternativeKeys, false)
-                        verify(hint.trim().length > 0, description)
+                        compare(hint, expected[i], description)
                         compare(Alternates.hint(symbol, letter.alternativeKeys, true), hint.toUpperCase(), description)
                         compare(options[letter.effectiveAlternativeKeysHighlightIndex], hint, description)
-                        if (shown && previous[symbol])
-                            compare(hint, previous[symbol], description)
                     }
                 }
             }

@@ -34,7 +34,12 @@ QtObject {
                 const panel = loader.item
                 if (!panel || !panel.background || panel.control !== item) continue
                 if (!panel.background.children.some(child => child.objectName === "decktilKeyGradient")) {
-                    const paint = keyPaint.createObject(panel.background, {keyControl: item, keyPanel: panel})
+                    // Check optional properties once. Reading them in Binding.when
+                    // re-enters the binding when switching back to the system theme.
+                    const paint = keyPaint.createObject(panel.background, {
+                        keyControl: item, keyPanel: panel,
+                        hasRadius: panel.radius !== undefined, hasColor: panel.color !== undefined
+                    })
                     if (paint) decorateLegends(panel, paint)
                 }
                 ++count
@@ -106,14 +111,17 @@ QtObject {
             objectName: "decktilKeyGradient"
             required property Item keyControl
             required property Item keyPanel
+            required property bool hasRadius
+            required property bool hasColor
             readonly property bool indicated: keyControl.pressed ||
                 (keyControl.key === Qt.Key_Shift && InputContext.capsLockActive)
             readonly property bool enter: keyControl.key === Qt.Key_Return || keyControl.key === Qt.Key_Enter
+            readonly property bool digit: keyControl.objectName.startsWith("deckDigit")
             readonly property bool suggestion: keyControl.objectName.startsWith("deckSuggestion")
             readonly property bool space: keyControl.key === Qt.Key_Space
             readonly property bool secondary: !suggestion && !space && (keyControl.functionKey || keyControl.highlighted)
             readonly property color foreground: enter ? skin.accentTextColor : skin.textColor
-            readonly property bool sculpted: skin.usingSkin || (skin.palette.depth !== 55 && !!skin.palette.theme)
+            readonly property bool sculpted: skin.usingSkin || ((digit || skin.palette.depth !== 55) && !!skin.palette.theme)
             readonly property real relief: suggestion ? 0 : skin.palette.depth / 100
             readonly property int lift: indicated ? 0 : Math.round(relief * 3)
             // In a continuous gradient each key samples its own segment of the row.
@@ -130,12 +138,15 @@ QtObject {
                 if (!skin.usingSkin && skin.palette.theme) {
                     const theme = skin.palette.theme
                     return indicated ? theme.normalKeyPressedBackgroundColor
+                                     : digit ? skin.palette.digitTone(theme.normalKeyBackgroundColor)
                                      : secondary ? theme.highlightedKeyBackgroundColor : theme.normalKeyBackgroundColor
                 }
                 if (enter)
                     return indicated ? Qt.tint(skin.accentColor, skin.translucent(foreground, 0.13)) : skin.accentColor
                 if (indicated)
                     return Qt.tint(base, skin.translucent(skin.accentColor, 0.30))
+                if (digit)
+                    return skin.palette.digitTone(base)
                 if (suggestion)
                     return Qt.tint(base, skin.translucent(skin.palette.backgroundStart, 0.56))
                 if (secondary)
@@ -149,12 +160,12 @@ QtObject {
             radius: Math.max(0, Math.min(skin.palette.radius, height / 2, width / 2))
             Binding {
                 target: paint.keyPanel; property: "radius"
-                when: paint.keyPanel.radius !== undefined && (paint.sculpted || skin.palette.radius !== 10)
+                when: paint.hasRadius && (paint.sculpted || skin.palette.radius !== 10)
                 value: paint.radius
             }
             Binding {
                 target: paint.keyPanel; property: "color"
-                when: paint.sculpted && paint.keyPanel.color !== undefined
+                when: paint.sculpted && paint.hasColor
                 value: Qt.tint(paint.endTone, Qt.rgba(0, 0, 0, .20 + paint.relief * .25))
             }
             border.width: indicated ? 2 : (relief > 0 ? 1 : 0)
@@ -199,8 +210,8 @@ QtObject {
             }
             property Binding weightBinding: Binding {
                 target: legend.label; property: "font.weight"
-                value: legend.paint.suggestion ? Font.Normal : Font.Medium
-                when: skin.usingSkin
+                value: legend.paint.digit ? Font.DemiBold : legend.paint.suggestion ? Font.Normal : Font.Medium
+                when: skin.usingSkin || legend.paint.digit
             }
             property Binding labelColor: Binding {
                 target: legend.label; property: "color"

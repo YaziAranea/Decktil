@@ -4,7 +4,8 @@ Text {
     id: hint
     objectName: "deckKeyHint"
     required property QtObject hintPalette
-    readonly property var hintStyle: parent.pressed ? hintPalette.pressedKeyHintStyle : hintPalette.keyHintStyle
+    readonly property var hintStyle: parent.pressed ? hintPalette.pressedKeyHintStyle
+        : parent.objectName.startsWith("deckDigit") ? hintPalette.digitHintStyle : hintPalette.keyHintStyle
     enabled: false
     visible: hintPalette.showHints && text.length > 0
     z: 3

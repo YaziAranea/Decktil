@@ -2,32 +2,30 @@
 
 // The digit row follows Shift+1…0 on a Russian or US hardware keyboard.
 // Related symbols stay together, with opening and closing brackets opposite.
-var englishDigits = ["!", "@", "#№", "$€£₽", "%‰", "^~", "&", "*×÷", "([{<", ")]}>"]
-var russianDigits = ["!", "\"«»@", "№#", ";", "%‰", ":", "?&", "*×÷", "([{<", ")]}>"]
+var englishDigits = ["!", "@", "#№", "$€£₽", "%", "^~", "&", "*×÷", "([{<", ")]}>"]
+var russianDigits = ["!", "\"«»@", "№#", ";", "%", ":", "?&", "*×÷", "([{<", ")]}>"]
 var digits = "1234567890"
 var englishTop = "qwertyuiop"
 var russianTop = "йцукенгшщз"
 
-// Each letter has a stationary hold choice. Adjacent keys carry matching
-// brackets, comparisons and quotation marks for typing with two thumbs.
+// First character = printed hint and stationary hold. Keep the same groups
+// in both languages, with a slot for ё and ъ on the Russian keyboard.
+// Do not append Plasma's native accent lists to these curated menus.
 var preferred = {
     ".": ",?!…:;",
-    "й": "`~", "ц": "@", "у": "#№", "к": "$€£¥", "е": "ё",
-    "н": "^↑↓", "г": "_-", "ш": "[{(", "щ": "]})", "з": "=≠≈", "х": "×*+=",
-    "ф": "&§", "ы": "%‰", "в": "\\|", "а": "*×", "п": "+±", "р": "₽$€£",
-    "о": "°", "л": "<≤←", "д": ">≥→", "ж": ":;", "э": "'\"’",
-    "я": "!¡", "ч": "?¿", "с": "©®", "м": "—–-_", "и": "/\\|",
-    "т": "•·✓™", "ь": "ъ", "б": "«“‘", "ю": "»”’",
+    "й": "[({", "ц": "])}", "у": "{[(", "к": "}])", "е": "ё", "н": "<", "г": ">",
+    "ш": "/\\", "щ": "\\/", "з": "|~`", "х": "=+",
+    "ф": "@", "ы": "#№", "в": "₽$€£", "а": "_-", "п": "&%", "р": "-–—",
+    "о": "+=", "л": "([{", "д": ")]}", "ж": ";:", "э": "—–-",
+    "я": "*×•", "ч": "\"«»", "с": "'`’", "м": ":;", "и": "!?", "т": "?!",
+    "ь": "ъ", "б": "«“", "ю": "»”",
 
-    "q": "`~", "w": "@&", "e": "éè", "u": "ü", "i": "í", "o": "ö", "p": "%‰¶",
-    "a": "á", "s": "ß", "d": "ď", "f": "#№§", "g": "ğ",
-    "h": "[{<≤←", "j": "]}>≥→", "k": "“‘«", "l": "”’»'\"",
-    "z": "ž", "x": "×*+=", "c": "ç", "v": "/\\|", "b": "•·✓", "n": "ñ", "m": "—–-_"
+    "q": "[({", "w": "])}", "e": "{[(", "r": "}])", "t": "<", "y": ">",
+    "u": "/\\", "i": "\\/", "o": "|~`", "p": "=+",
+    "a": "@", "s": "#№", "d": "$€₽£", "f": "_-", "g": "&%", "h": "-–—",
+    "j": "+=", "k": "([{", "l": ")]}",
+    "z": "*×•", "x": "\"«»", "c": "'`’", "v": ":;", "b": ";:", "n": "!?", "m": "?!"
 }
-
-// Keep the installed layout's diacritics first (including those on r, t and
-// y). These marks are also available when Qt supplies no native variants.
-var extra = { "r": "®", "t": "™", "y": "¥", "c": "©", "d": "°", "x": "±≠≈" }
 
 function digitKeys(digit, russian) {
     const index = digits.indexOf(digit)
@@ -42,20 +40,19 @@ function keys(text, original, showNumberRow) {
     const russianIndex = russianTop.indexOf(text)
     const column = russianIndex >= 0 ? russianIndex : englishTop.indexOf(text)
     const digit = column >= 0 ? digits[column] : ""
-    const result = [text]
     // Qt removes the base letter and uses its index as the default selection.
-    // Keep ё first in either layout since it has no separate key.
+    const result = new Set([text])
     if (text === "е")
-        result.push("ё")
-    if (digit && !showNumberRow)
-        result.push(...digitKeys(digit, russianIndex >= 0))
-    for (const collection of [preferred[text] || "", original || [], extra[text] || ""]) {
-        for (const symbol of collection) {
-            if (symbol && symbol !== digit && !result.includes(symbol))
-                result.push(symbol)
-        }
+        result.add("ё")
+    if (digit && !showNumberRow) {
+        for (const symbol of digitKeys(digit, russianIndex >= 0))
+            result.add(symbol)
     }
-    return result.length > 1 ? result : []
+    for (const symbol of preferred[text] || original || []) {
+        if (symbol)
+            result.add(symbol)
+    }
+    return result.size > 1 ? Array.from(result) : []
 }
 
 function hint(text, alternatives, uppercase) {

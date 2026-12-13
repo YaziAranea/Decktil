@@ -34,6 +34,13 @@ Window {
     property var firstPalette: null
     property bool initialized: false
     function hintIsReadable(needsBacking) {
+        for (const name of ["", "deckDigit3"]) {
+            key.item.objectName = name
+            if (!checkContrast(needsBacking)) return false
+        }
+        return true
+    }
+    function checkContrast(needsBacking) {
         const hint = key.item.hint
         if (!hint || !hint.visible || hint.opacity !== 1 || hint.font.pixelSize < 15
                 || hint.x <= key.width / 2 + 10 || hint.x + hint.implicitWidth > key.width
@@ -54,6 +61,7 @@ Window {
                 for (let i = 0; i <= 64; ++i) {
                     let sample = Qt.tint(palette.keyStart, palette.translucent(palette.keyEnd, i / 64))
                     if (pressed) sample = Qt.tint(sample, palette.translucent(palette.accentColor, 0.3))
+                    else if (key.item.objectName) sample = palette.digitTone(sample)
                     if (contrast(sample) < 4.5) return false
                 }
             }
