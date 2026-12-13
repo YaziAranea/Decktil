@@ -684,6 +684,8 @@ def runtime_changes(state):
 # The second bridge hash and the two field-return hashes identify the tested
 # pre-release build that preceded the final KWin script lifecycle fix.
 MANUAL_BASELINES = {
+    "popup.py": {"fceb75d775384e952332ddc9edcd62a0a29720fc0a3cd8f35e69c448ff1b2147"},
+    "haptics.py": {"05a4e9b9d3e898c358f864a77048c6baf0a3b107fe26e842ec2381140c73be50"},
     "DeckHold.qml": {"951da631d97dc1a48fc4b875649a5a0cd11d9cdf088b58fadb575e24f74467ae"},
     "clipboard_text.py": {None},
     "DeckAppearance.qml": {"f06156cd5e5a38f547bd2ef62701a4d3d2719fbdd0e3d34f93618d9c3048a37e",
@@ -804,7 +806,7 @@ def upgrade_manual_profile(current, wanted):
     return current[:begin] + activation + current[end:]
 
 
-def manual_runtime_updates():
+def manual_runtime_updates(known_runtime=None):
     updates = {}
     for name in (*MANUAL_BASELINES, "profile.py"):
         path = APP / name
@@ -813,6 +815,9 @@ def manual_runtime_updates():
         current = path.read_bytes() if path.is_file() else None
         wanted = (PACKAGE / "src" / name).read_bytes()
         if current == wanted:
+            continue
+        if current is not None and known_runtime and known_runtime.get(name) == digest(current):
+            updates[name] = (current, wanted)
             continue
         if name == "profile.py":
             merged = upgrade_manual_profile(current, wanted)
@@ -868,9 +873,10 @@ def finish_transaction(pending):
         shutil.rmtree(STATE_DIR / pending["backup"], ignore_errors=True)
 
 
-def switch_all(state, choice, *, uninstall=False):
+def switch_all(state, choice, *, uninstall=False, on_ready=None, known_runtime=None):
+    """Commit a new manager launcher only after activation, while rollback is possible."""
     if desktop_backend() == "x11":
-        return x11_adapter().switch(state, choice, uninstall=uninstall)
+        return x11_adapter().switch(state, choice, uninstall=uninstall, on_ready=on_ready)
     if not desktop_session():
         raise RuntimeError("Use the keyboard switcher in KDE Plasma Desktop Mode on Wayland")
     fullscreen = fullscreen_installer()
@@ -897,7 +903,7 @@ def switch_all(state, choice, *, uninstall=False):
             if uninstall:
                 fullscreen.uninstall(UNIT.parent)
             return
-        manual = manual_runtime_updates() if choice == "plasma" and kind == "manual" else {}
+        manual = manual_runtime_updates(known_runtime) if choice == "plasma" and kind == "manual" else {}
         changes = runtime_changes(state) if kind == "managed" and (choice == "plasma" or repairable) else list(manual)
         if repairable and choice == "steam":
             # Restore just the missing files needed by the desktop switch and
@@ -960,6 +966,8 @@ def switch_all(state, choice, *, uninstall=False):
                         raise RuntimeError("KWin did not reload the updated keyboard")
                     verify_settings(check, available=True)
                 fullscreen.activate()
+                if on_ready is not None:
+                    on_ready()
             finish_transaction(pending)
         except Exception:
             restore_all(fullscreen, pending)

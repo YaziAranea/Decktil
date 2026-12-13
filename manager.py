@@ -7,6 +7,8 @@ from pathlib import Path
 import shutil
 import sys
 
+import updates
+
 try:
     import gi
     gi.require_version("Gtk", "3.0")
@@ -22,6 +24,7 @@ except (ImportError, ValueError):
 
 
 SETUP = Path(__file__).resolve().with_name("setup.py")
+UPDATER = SETUP.with_name("updates.py")
 LANGUAGE_FILE = Path(GLib.get_user_config_dir()) / "deck-plasma-keyboard" / "manager-language"
 preference_writes = ThreadPoolExecutor(max_workers=1, thread_name_prefix="keyboard-preferences")
 
@@ -79,7 +82,27 @@ COPY = {
     "recover": ("Предыдущее переключение прервалось. Выберите клавиатуру, чтобы завершить настройку.",
                 "The last switch was interrupted. Choose a keyboard to finish setup."),
     "plasma": ("Включить Decktil", "Enable Decktil"),
-    "reapply": ("Обновить Decktil", "Update Decktil"),
+    "reapply": ("Применить заново", "Reapply Decktil"),
+    "check_release": ("Проверить обновления", "Check for updates"),
+    "checking_release": ("Проверяем GitHub…", "Checking GitHub…"),
+    "no_release": ("Новых версий нет", "Up to date"),
+    "new_release": ("Есть обновление", "Update available"),
+    "get_release": ("Обновить до {}", "Update to {}"),
+    "applying_release": ("Загружаем, проверяем и устанавливаем обновление…", "Downloading, verifying and installing the update…"),
+    "release_done": ("Обновление установлено", "Update installed"),
+    "release_network": ("GitHub недоступен", "Could not reach GitHub"),
+    "release_invalid": ("Проверьте версию ещё раз", "Check the release again"),
+    "release_changed": ("Выпуск изменился. Повторите проверку", "Release changed. Check again"),
+    "release_checksum": ("Контрольная сумма не совпала", "Checksum verification failed"),
+    "release_archive": ("Не удалось распаковать обновление", "Could not unpack the update"),
+    "release_version": ("Не удалось прочитать версию. Переустановите менеджер", "Cannot read version. Reinstall the manager"),
+    "release_stale": ("Откройте Decktil заново из меню приложений", "Reopen Decktil from the app menu"),
+    "release_mixed": ("Сначала выберите одну клавиатуру для всех режимов", "Choose one keyboard for all modes first"),
+    "release_recovery": ("Сначала завершите настройку клавиатуры", "Finish keyboard setup first"),
+    "release_busy": ("Установка уже выполняется", "Another installation is in progress"),
+    "release_install": ("Не удалось установить обновление", "Update could not be installed"),
+    "release_hint": ("Проверка стабильных выпусков на GitHub при запуске и раз в сутки, пока окно открыто",
+                     "Checks stable GitHub releases on launch and daily while the manager is open"),
     "plasma_detail": ("Два трекпада и триггеры", "Two trackpads and triggers"),
     "steam": ("Вернуть Steam", "Restore Steam"),
     "steam_detail": ("Родная клавиатура Deck", "Built-in Deck keyboard"),
@@ -221,6 +244,9 @@ window.deck-manager { background-color: @theme_bg_color; }
 .deck-subheading { font-size: 18px; font-weight: bold; }
 .deck-caption { opacity: .78; }
 .deck-status { font-size: 15px; }
+.deck-release { border-radius: 12px; padding: 7px 12px; background-color: alpha(@theme_fg_color,.055); }
+.deck-release.available { background-color: alpha(@theme_selected_bg_color,.15); }
+.deck-release button { border-radius: 9px; padding: 6px 14px; min-height: 24px; }
 button.deck-mode { padding: 13px 15px; min-height: 62px; border-radius: 13px; }
 button.deck-mode.deck-current { border-color: @theme_selected_bg_color; box-shadow: inset 0 0 0 1px @theme_selected_bg_color; }
 .deck-settings { border: 1px solid alpha(@theme_fg_color,.21); border-radius: 12px; }
@@ -276,8 +302,135 @@ def label(text, style=None):
     return widget
 
 
+class UpdateBar(Gtk.Box):
+    """The network check is independent of setup and never interrupts typing."""
+
+    def __init__(self, window, updated):
+        super().__init__(spacing=10)
+        self.window = window
+        try:
+            self.current = updates.installed()
+        except (ValueError, OSError):
+            self.current = None
+        self.available = None
+        self.checker = None
+        self.notice = "release_done" if updated else "checking_release"
+        self.updated = updated
+        self.installing = False
+        self.get_style_context().add_class("deck-release")
+        self.icon = Gtk.Image()
+        self.add(self.icon)
+        self.add(label("Decktil " + (self.current or ""), "deck-setting-title"))
+        self.caption = label("", "deck-caption")
+        self.pack_start(self.caption, True, True, 0)
+        self.action = Gtk.Button()
+        self.action.connect("clicked", self.clicked)
+        self.add(self.action)
+        self.timer = GLib.timeout_add_seconds(24 * 60 * 60, self.daily)
+        window.connect("destroy", self.stop)
+
+    def stop(self, *_):
+        GLib.source_remove(self.timer)
+        if self.checker:
+            self.checker.force_exit()
+            self.checker = None
+
+    def daily(self):
+        self.check()
+        return GLib.SOURCE_CONTINUE
+
+    def sync(self):
+        window = self.window
+        ready = self.available is not None
+        context = self.get_style_context()
+        button = self.action.get_style_context()
+        if ready:
+            context.add_class("available")
+            button.add_class("suggested-action")
+        else:
+            context.remove_class("available")
+            button.remove_class("suggested-action")
+        icon = ("software-update-available-symbolic" if ready else
+                "object-select-symbolic" if self.notice in ("no_release", "release_done")
+                else "view-refresh-symbolic")
+        self.icon.set_from_icon_name(icon, Gtk.IconSize.BUTTON)
+        self.caption.set_text(window.t(self.notice))
+        self.action.set_label(window.t("get_release").format(self.available) if ready else window.t("check_release"))
+        self.action.set_sensitive(bool(self.current) and not (self.checker or window.pending or self.installing))
+        self.set_tooltip_text(window.t("release_hint"))
+
+    def check(self):
+        if not self.current:
+            self.notice = "release_version"
+            self.sync()
+            return
+        if self.checker or self.installing:
+            return
+        self.available = None
+        self.notice = "checking_release"
+        try:
+            self.checker = Gio.Subprocess.new([sys.executable, "-B", str(UPDATER), "check"],
+                                               Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE)
+            self.checker.communicate_utf8_async(None, None, self.checked)
+        except GLib.Error:
+            self.checker = None
+            self.notice = "release_network"
+        self.sync()
+
+    def checked(self, proc, result):
+        if self.checker is not proc:
+            return
+        self.checker = None
+        try:
+            _, output, _ = proc.communicate_utf8_finish(result)
+            data = json.loads(output)
+            if self.updated:
+                self.notice = "release_done"
+            elif data.get("error") == "network":
+                self.notice = "release_network"
+            elif updates.newer(data["tag"], self.current):
+                self.available = data["tag"]
+                self.notice = "new_release"
+            else:
+                self.notice = "no_release"
+        except (GLib.Error, ValueError, KeyError, TypeError, AttributeError, updates.release_fetch.ReleaseError):
+            self.notice = "release_invalid"
+        self.updated = False
+        self.sync()
+
+    def clicked(self, *_):
+        if self.window.pending or self.checker or self.installing:
+            return
+        if not self.available:
+            self.check()
+            return
+        self.installing = True
+        self.window.error = None
+        self.window.run(["install", self.available], "applying_release", self.finished, script=UPDATER)
+
+    def finished(self, ok, output, detail):
+        self.installing = False
+        code = "install"
+        try:
+            data = json.loads(output)
+            if ok:
+                self.relaunch(Path(data["manager"]))
+                return
+            code = data.get("error", "install")
+            detail = data.get("detail", detail)
+        except (ValueError, KeyError, TypeError, AttributeError, OSError) as exc:
+            detail = detail or str(exc)
+        self.available = None
+        self.notice = "release_" + code if "release_" + code in COPY else "release_install"
+        error = (friendly_error(detail), detail[-2000:]) if detail else None
+        self.window.refresh(error)
+
+    def relaunch(self, path):
+        os.execl(sys.executable, sys.executable, str(path), "--updated")
+
+
 class KeyboardWindow(Gtk.ApplicationWindow):
-    def __init__(self, application):
+    def __init__(self, application, *, updated=False):
         super().__init__(application=application)
         self.lang = preferred_language()
         self.state = None
@@ -290,12 +443,13 @@ class KeyboardWindow(Gtk.ApplicationWindow):
         self.trackpad_notice = "trackpad_hint"
         self.pending = None
         self.busy_text = ""
+        self.updates = UpdateBar(self, updated)
         display = self.get_display()
         monitor = display.get_primary_monitor() or display.get_monitor(0)
         area = monitor.get_workarea() if monitor else None
         width = min(730, area.width - 40) if area and area.width >= 360 else 730
         self.wizard_height = min(615, area.height - 100) if area and area.height >= 370 else 615
-        self.set_default_size(width, min(480, self.wizard_height))
+        self.set_default_size(width, min(640, area.height - 96) if area and area.height >= 370 else 640)
         self.height_before_setup = None
         self.studio_width = min(860, area.width - 44) if area and area.width >= 400 else 860
         self.studio_height = min(568, area.height - 100) if area and area.height >= 370 else 568
@@ -325,6 +479,7 @@ class KeyboardWindow(Gtk.ApplicationWindow):
         self.render()
         self.show_all()
         self.refresh()
+        self.updates.check()
 
     def t(self, key):
         backend = self.state.get("desktop_backend") if self.state else None
@@ -485,11 +640,15 @@ class KeyboardWindow(Gtk.ApplicationWindow):
         self.set_title(self.t("title"))
         self.language.get_accessible().set_name(self.t("language"))
         layout_draft = None
+        if self.updates.get_parent() == self.body:
+            self.body.remove(self.updates)
         for child in self.body.get_children():
             if self.page == "appearance" and hasattr(child, "number_row"):
                 layout_draft = child.number_row.get_active()
             child.destroy()
         showing_setup = self.page != "choose"
+        self.body.set_border_width(22 if showing_setup else 16)
+        self.body.set_spacing(14 if showing_setup else 10)
         if showing_setup != self.showing_setup and not self.is_maximized():
             width, height = self.get_size()
             if self.page == "appearance":
@@ -547,6 +706,10 @@ class KeyboardWindow(Gtk.ApplicationWindow):
         status_row.pack_start(label(self.t(status), "deck-status"), True, True, 0)
         self.body.pack_start(status_row, False, False, 0)
 
+        if self.page == "choose" and not self.updates.installing:
+            self.updates.sync()
+            self.body.pack_start(self.updates, False, False, 0)
+
         modes = Gtk.Grid(column_spacing=10, column_homogeneous=True)
         for col, mode in enumerate(("plasma", "steam")):
             enabled = supported and not self.pending and self.state["installation"] != "unmanaged"
@@ -564,7 +727,8 @@ class KeyboardWindow(Gtk.ApplicationWindow):
             reset.get_accessible().set_description(self.t("trackpad_hint"))
             help_button = self.button("trackpad_help", lambda: self.navigate("trackpads"))
             help_button.set_sensitive(supported and not self.pending)
-            self.actions(controls, help_button, reset)
+            controls.add(help_button)
+            controls.add(reset)
             self.body.pack_start(controls, False, False, 0)
             self.body.pack_start(label(self.t(self.trackpad_notice), "deck-caption"), False, False, 0)
 
@@ -697,12 +861,12 @@ class KeyboardWindow(Gtk.ApplicationWindow):
                 self.render()
         Gio.AppInfo.launch_default_for_uri_async("steam://open/games", None, None, finished)
 
-    def run(self, args, busy_text, callback):
+    def run(self, args, busy_text, callback, *, script=None):
         if self.pending:
             return
         self.busy_text = busy_text
         try:
-            process = Gio.Subprocess.new([sys.executable, str(SETUP), *args],
+            process = Gio.Subprocess.new([sys.executable, "-B", str(script or SETUP), *args],
                                          Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE)
         except GLib.Error as exc:
             callback(False, "", str(exc))
@@ -769,14 +933,15 @@ def main():
     if len(version) == 64 and all(char in "0123456789abcdef" for char in version):
         # A manager still open from an older download must not receive this launch.
         app_id += ".v" + version
+    updated = sys.argv[1:] == ["--updated"]
     app = Gtk.Application(application_id=app_id)
     def activate(application):
         window = application.get_active_window()
         if window is None:
-            window = KeyboardWindow(application)
+            window = KeyboardWindow(application, updated=updated)
         window.present()
     app.connect("activate", activate)
-    return app.run(sys.argv)
+    return app.run(sys.argv[:1] if updated else sys.argv)
 
 
 if __name__ == "__main__":

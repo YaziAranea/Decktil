@@ -140,7 +140,7 @@ WantedBy=plasma-workspace.target
             ctl("start", NAME)
         self.pending.unlink(missing_ok=True)
 
-    def switch(self, state, choice, *, uninstall=False):
+    def switch(self, state, choice, *, uninstall=False, on_ready=None):
         if choice not in ("plasma", "steam"):
             raise ValueError("Expected plasma or steam")
         s = self.s
@@ -199,13 +199,15 @@ WantedBy=plasma-workspace.target
                 if "shortcut" in before:
                     state["x11_ready"] = True
                     s.record(state)
+                if on_ready is not None:
+                    on_ready()
+            self.pending.unlink()
         except Exception:
             self.restore(before)
             if "shortcut" in before:
                 state.clear()
                 state.update(s.load_manifest())
             raise
-        self.pending.unlink()
 
     def uninstall(self):
         if self.owned():

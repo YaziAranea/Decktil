@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import setup
@@ -77,15 +77,47 @@ class AllModes(unittest.TestCase):
     def test_failure_rolls_back_and_retry_can_finish(self):
         self.fail_restart = True
         before = copy.deepcopy(self.desktop)
+        ready = Mock()
         with self.assertRaisesRegex(RuntimeError, "simulated"):
-            setup.switch_all({}, "plasma")
+            setup.switch_all({}, "plasma", on_ready=ready)
+        ready.assert_not_called()
         self.assertEqual(self.desktop, before)
         self.assertFalse(setup.mode_file().exists())
         self.assertIsNone(self.fullscreen.current_release())
         self.assertEqual(set(self.fullscreen.status(self.units).values()), {"missing"})
         self.fail_restart = False
-        setup.switch_all({}, "plasma")
+        setup.switch_all({}, "plasma", on_ready=ready)
         self.assertEqual(self.fullscreen.status(self.units)["gaming_mode"], "enabled")
+        setup.switch_all({}, "steam", on_ready=ready)
+        ready.assert_called_once_with()
+
+    def test_launcher_failure_rolls_back_desktop_and_fullscreen_update(self):
+        setup.switch_all({}, "plasma")
+        before = self.fullscreen.capture(self.units)
+        replacement = "releases/" + "b" * 64
+        (self.fullscreen.base_directory() / replacement).mkdir()
+        setup.APP.mkdir()
+        bridge = setup.APP / "bridge.py"
+        bridge.write_bytes(b"previous bridge")
+
+        def commit():
+            self.assertTrue(setup.transaction_file().is_file())
+            self.assertTrue(self.flags[self.fullscreen.BIG_PICTURE_UNIT]["active"])
+            self.assertEqual(self.fullscreen.current_release(), replacement)
+            self.assertEqual(bridge.read_bytes(), b"updated bridge")
+            raise OSError("launcher write failed")
+
+        changes = {"bridge.py": (b"previous bridge", b"updated bridge")}
+        with patch.object(self.fullscreen, "prepare_release", return_value=replacement), \
+                patch.object(setup, "manual_runtime_updates", return_value=changes), \
+                patch.object(setup, "cmd"), patch.object(setup, "verify_settings"), \
+                patch.object(setup, "effective_mode", return_value="plasma"), \
+                self.assertRaisesRegex(OSError, "launcher write failed"):
+            setup.switch_all({}, "plasma", on_ready=commit)
+        self.assertEqual(self.fullscreen.capture(self.units), before)
+        self.assertEqual(bridge.read_bytes(), b"previous bridge")
+        self.assertTrue(self.desktop["active"])
+        self.assertFalse(setup.transaction_file().exists())
 
     def test_recovery_after_an_interrupted_first_enable(self):
         before = {"desktop": copy.deepcopy(self.desktop), "fullscreen": self.fullscreen.capture(self.units),

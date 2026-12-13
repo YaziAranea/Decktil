@@ -4,6 +4,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -16,13 +17,17 @@ class MenuInstallTests(unittest.TestCase):
         self.source = root / "unpacked release"
         self.data = root / "app data"
         self.source.mkdir()
-        for name in (start.LAUNCHER, "appearance_page.py", "browser_config.py", "controller_recovery.py",
+        for name in (start.LAUNCHER, "VERSION", "release_fetch.py", "updates.py",
+                     "appearance_page.py", "browser_config.py", "controller_recovery.py",
                      "setup.py", "x11_setup.py", "steam_shortcuts.py", "INSTALL.md", "LICENSE"):
             shutil.copyfile(start.SOURCE / name, self.source / name)
         shutil.copytree(start.SOURCE / "src", self.source / "src", ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copytree(start.SOURCE / "experimental/gaming", self.source / "experimental/gaming",
                         ignore=shutil.ignore_patterns("__pycache__", "test_*.py"))
         (self.source / "manager.py").write_text("# first version\n")
+
+    def test_all_keyboard_files_have_a_manual_upgrade_path(self):
+        self.assertEqual(set(start.setup.RUNTIME_FILES), set(start.setup.MANUAL_BASELINES) | {"profile.py"})
 
     def test_reopen_and_update_from_download(self):
         first, menu = start.install_manager(self.source, self.data)
@@ -61,6 +66,31 @@ class MenuInstallTests(unittest.TestCase):
         module.unlink()
         self.assertEqual(start.install_manager(self.source, self.data), (manager, menu))
         self.assertEqual(module.read_bytes(), (self.source / module.name).read_bytes())
+
+    def test_previous_manual_release_requires_an_intact_manager_and_matching_files(self):
+        manager, _ = start.install_manager(self.source, self.data)
+        prior = manager.parent
+        active = self.source.parent / "runtime"
+        shutil.copytree(prior / "src", active)
+        with patch.multiple(start.setup, DATA=self.data, APP=active, PACKAGE=self.source):
+            known = start.previous_runtime(prior)
+            self.assertEqual(set(known), set(start.setup.RUNTIME_FILES))
+            new = self.source / "src/DeckAppearance.qml"
+            new.write_text(new.read_text() + "\n// next release\n")
+            self.assertEqual(set(start.setup.manual_runtime_updates(known)), {"DeckAppearance.qml"})
+            (active / "DeckAppearance.qml").write_text("// my local changes")
+            with self.assertRaisesRegex(RuntimeError, "modified file"):
+                start.setup.manual_runtime_updates(known)
+            (prior / "src/DeckAppearance.qml").write_text("// my local changes")
+            self.assertEqual(start.previous_runtime(prior), {})
+
+    def test_invalid_version_does_not_replace_working_menu(self):
+        _, menu = start.install_manager(self.source, self.data)
+        previous = menu.read_bytes()
+        (self.source / "VERSION").write_text("unfinished")
+        with self.assertRaisesRegex(ValueError, "VERSION"):
+            start.install_manager(self.source, self.data)
+        self.assertEqual(menu.read_bytes(), previous)
 
     def test_incomplete_download_preserves_working_menu(self):
         manager, menu = start.install_manager(self.source, self.data)

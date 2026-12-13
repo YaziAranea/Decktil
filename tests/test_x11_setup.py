@@ -135,12 +135,32 @@ class Installer(unittest.TestCase):
         self.assertEqual(setup.configured_shortcut(), self.id)
 
     def test_failure_after_switch_restores_previous_release(self):
-        setup.switch_all(self.before, "plasma")
+        ready = Mock()
+        setup.switch_all(self.before, "plasma", on_ready=ready)
+        ready.assert_called_once_with()
         old = self.pack.current_release(self.x.base)
         self.fail_once = True
         with self.assertRaises(subprocess.CalledProcessError):
-            setup.switch_all(self.before, "plasma")
+            setup.switch_all(self.before, "plasma", on_ready=ready)
         self.assertEqual(old, self.pack.current_release(self.x.base))
+        self.assertTrue(self.active and self.enabled)
+        self.assertFalse(self.x.pending.exists())
+        setup.switch_all(self.before, "steam", on_ready=ready)
+        ready.assert_called_once_with()
+
+    def test_launcher_failure_restores_previous_x11_release(self):
+        setup.switch_all(self.before, "plasma")
+        old = self.pack.current_release(self.x.base)
+
+        def commit():
+            self.assertTrue(self.x.pending.is_file())
+            self.assertEqual(self.calls[-2:], ["is-active", "is-enabled"])
+            self.assertNotEqual(old, self.pack.current_release(self.x.base))
+            raise OSError("launcher write failed")
+
+        with self.assertRaisesRegex(OSError, "launcher write failed"):
+            setup.switch_all(self.before, "plasma", on_ready=commit)
+        self.assertEqual(self.pack.current_release(self.x.base), old)
         self.assertTrue(self.active and self.enabled)
         self.assertFalse(self.x.pending.exists())
 

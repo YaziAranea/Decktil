@@ -48,6 +48,22 @@ else:
     sys.exit('Unexpected command')
 state_file.write_text(json.dumps(state))
 """
+UPDATE_BACKEND = """import json, sys
+from pathlib import Path
+root = Path(__file__).parent
+if sys.argv[1:] == ['check']:
+    with (root / "checks").open("a") as log:
+        print("check", file=log)
+    print((root / "release").read_text())
+else:
+    with (root / "downloads").open("a") as log:
+        print(" ".join(sys.argv[1:]), file=log)
+    if not (root / "install-ok").exists():
+        print(json.dumps(dict(error="checksum")))
+        sys.exit(1)
+    print(json.dumps(dict(manager=str(root / "updated" / "manager.py"))))
+"""
+
 BUS = """<busconfig>
 <type>session</type><listen>unix:tmpdir=/tmp</listen><auth>EXTERNAL</auth>
 <policy context="default"><allow send_destination="*"/><allow receive_sender="*"/>
@@ -65,6 +81,9 @@ def private_session(root):
             f"A {backend} keyboard service is still active. Close the other desktop session first."
         ) == "other_desktop"
     manager.SETUP = root / "setup.py"
+    manager.UPDATER = root / "updater.py"
+    manager.UPDATER.write_text(UPDATE_BACKEND)
+    (root / "release").write_text(json.dumps(dict(tag=manager.updates.installed())))
     app = Gtk.Application(application_id="local.deck.PrivateKeyboardTest",
                           flags=Gio.ApplicationFlags.NON_UNIQUE)
     app.register(None)
@@ -73,7 +92,7 @@ def private_session(root):
 
     def finish():
         deadline = time.monotonic() + 5
-        while window.pending:
+        while window.pending or window.updates.checker:
             assert time.monotonic() < deadline, "The installer callback did not finish"
             while context.pending():
                 context.iteration(False)
@@ -109,6 +128,37 @@ def private_session(root):
     finish()
     check_summary("steam", "steam")
     assert window.lang == 0 and window.state["installation"] == "missing"
+    assert (root / "checks").read_text().splitlines() == ["check"]
+    bar = window.updates
+    assert bar.caption.get_text() == window.t("no_release")
+    assert not (root / "downloads").exists()
+    # The network worker must not block setup or recreate the appearance editor.
+    (root / "release").write_text(json.dumps(dict(error="network")))
+    click("check_release")
+    assert bar.checker and not window.pending
+    click("appearance")
+    draft = window.body.get_children()[0]
+    finish()
+    assert window.body.get_children()[0] == draft
+    click("back")
+    assert bar.caption.get_text() == window.t("release_network")
+    (root / "release").write_text(json.dumps(dict(tag="v123.4.5")))
+    bar.daily()
+    finish()
+    assert bar.available == "v123.4.5" and not (root / "downloads").exists()
+    window.language.set_active(1)
+    assert bar.action.get_label() == "Update to v123.4.5"
+    bar.action.clicked()
+    bar.clicked()
+    assert window.pending and bar.installing
+    finish()
+    assert (root / "downloads").read_text().splitlines() == ["install v123.4.5"]
+    assert not bar.available and bar.notice == "release_checksum"
+    assert window.state["mode"] == "steam"
+    window.language.set_active(0)
+    (root / "release").write_text(json.dumps(dict(tag=bar.current)))
+    click("check_release")
+    finish()
     attempts = root / "reset-attempts"
     assert has_text(window.t("trackpad_hint")) and not attempts.exists()
     probe_attempts = root / "probe-attempts"
@@ -335,6 +385,17 @@ def private_session(root):
     click("steam")
     finish()
     check_summary("steam", "steam")
+    # A successful click replaces this window with the installed manager.
+    launched = []
+    bar.relaunch = launched.append
+    (root / "install-ok").touch()
+    (root / "release").write_text(json.dumps(dict(tag="v123.4.5")))
+    click("check_release")
+    finish()
+    bar.action.clicked()
+    finish()
+    assert launched == [root / "updated" / "manager.py"]
+    assert (root / "downloads").read_text().splitlines() == ["install v123.4.5"] * 2
     window.destroy()
 
 
@@ -370,7 +431,7 @@ class NativeManager(unittest.TestCase):
                     time.sleep(.01)
                 subprocess.run(["dbus-run-session", "--config-file", str(root / "bus.conf"), "--",
                                 sys.executable, __file__, "--private", str(root)],
-                               env=env, check=True, timeout=20)
+                               env=env, check=True, timeout=30)
             finally:
                 daemon.terminate()
                 daemon.wait(timeout=3)
