@@ -257,6 +257,22 @@ def private_session(root):
     click("steam")
     finish()
     assert window.state["mode"] == "steam" and window.page == "choose"
+    state.update(installation="manual", desktop_backend="x11", mode="steam", prepared=True,
+                 setup_complete=True, can_switch=True, chrome_accessibility="unavailable", chrome_managed=False)
+    del state["big_picture"], state["gaming_mode"]
+    fixture.write_text(json.dumps(state))
+    click("refresh")
+    finish()
+    check_summary("steam", "steam")
+    assert has_text(window.t("desktop_x11")) and not has_text(window.t("big_picture"))
+    assert not has_text(window.t("personal")) and not has_text(window.t("chrome"))
+    click("plasma")
+    finish()
+    check_summary("plasma", "plasma")
+    assert has_text(window.t("x11_ready_plasma"))
+    click("steam")
+    finish()
+    check_summary("steam", "steam")
     window.destroy()
 
 

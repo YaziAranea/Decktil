@@ -28,7 +28,7 @@ class Modes(unittest.TestCase):
         for path in (unit, entry, template):
             path.parent.mkdir(parents=True, exist_ok=True)
         app.mkdir(parents=True)
-        self.enterContext(patch.object(setup, "desktop_session", return_value=True))
+        self.enterContext(patch.object(setup, "desktop_backend", return_value="wayland"))
         self.current = {"active": True, "enabled": True, "method": str(entry),
                         "policy": {"mode": 1, "raw": None}}
         self.available = True

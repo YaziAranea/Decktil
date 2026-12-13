@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Render Decktil above Gamescope or a fullscreen Steam window in KDE.
+"""Render Decktil in Gamescope, over Steam Big Picture, or on the KDE X11 desktop.
 
 The supervisor owns the controller, the target and output delivery. This
 process only exchanges newline-delimited JSON over its inherited pipes.
@@ -16,12 +16,25 @@ import sys
 import time
 
 
-def main():
+def panel_options(argv, env):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--big-picture", action="store_true")
-    big_picture = parser.parse_args().big_picture
-    if not os.environ.get("DISPLAY") or not (big_picture or os.environ.get("GAMESCOPE_WAYLAND_DISPLAY")):
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--big-picture", action="store_true")
+    modes.add_argument("--x11", action="store_true")
+    args = parser.parse_args(argv)
+    if args.x11:
+        if (env.get("XDG_SESSION_TYPE") != "x11" or env.get("GAMESCOPE_WAYLAND_DISPLAY")
+                or not env.get("DISPLAY") or "KDE" not in env.get("XDG_CURRENT_DESKTOP", "").split(":")):
+            sys.exit("The desktop panel requires a KDE Plasma X11 session.")
+    elif not env.get("DISPLAY") or not (args.big_picture or env.get("GAMESCOPE_WAYLAND_DISPLAY")):
         sys.exit("An Xwayland display and the selected Steam session are required.")
+    return args
+
+
+def main():
+    args = panel_options(sys.argv[1:], os.environ)
+    big_picture = args.big_picture
+    use_owner = big_picture or args.x11
     runtime = Path(os.environ["XDG_RUNTIME_DIR"])
     snapshot = Path(__file__).resolve().parents[2]
     if (snapshot / "bindings").is_dir():
@@ -30,7 +43,8 @@ def main():
     import keyboard
     import personal
 
-    keyboard.layout_root = runtime / ("decktil-big-picture" if big_picture else "decktil-gaming") / "layouts"
+    namespace = "decktil-x11" if args.x11 else "decktil-big-picture" if big_picture else "decktil-gaming"
+    keyboard.layout_root = runtime / namespace / "layouts"
     keyboard.generate_layouts(gaming=True)
     os.environ.update(QT_QPA_PLATFORM="xcb", QT_IM_MODULE="qtvirtualkeyboard",
                       QT_VIRTUALKEYBOARD_LAYOUT_PATH=str(keyboard.layout_root),
@@ -255,12 +269,14 @@ def main():
     if not engine.rootObjects():
         sys.exit("Could not load the Decktil Gaming panel.")
     window = engine.rootObjects()[0]
-    if big_picture:
+    if args.x11:
+        window.setTitle("Decktil")
+    if use_owner:
         window.setFlag(Qt.WindowType.WindowStaysOnTopHint, True)
     xid = int(window.winId())  # Realize without mapping; the focused window stays intact.
 
     def external(enabled):
-        if big_picture:
+        if use_owner:
             return
         subprocess.run(["xprop", "-id", str(xid), "-f", "GAMESCOPE_EXTERNAL_OVERLAY", "32c",
                         "-set", "GAMESCOPE_EXTERNAL_OVERLAY", "1" if enabled else "0"],
@@ -327,15 +343,18 @@ def main():
             if window.isVisible():
                 hide()
             host.token = token
-            host.reload_personal()
-            setting_timer.start()
-            if big_picture:
+            # A desktop XID does not identify a specific, non-password field.
+            # Leave the learning generation empty and never poll the personal store.
+            if not args.x11:
+                host.reload_personal()
+                setting_timer.start()
+            if use_owner:
                 locale = request.get("locale")
                 if locale in ("ru_RU", "en_US"):
                     host.localeSelected.emit(locale)
                 target = request.get("owner")
                 if type(target) is not int or not 0 < target <= 0xffffffff:
-                    raise ValueError("invalid Big Picture window")
+                    raise ValueError("invalid owner window")
                 if active_window() != target:
                     host.dismiss()
                     hide()
@@ -346,12 +365,19 @@ def main():
                     hide()
                     return
                 window.setTransientParent(owner)
-                window.setGeometry(QRect(owner.mapToGlobal(QPoint(0, 0)), owner.size()))
+                bounds = QRect(owner.mapToGlobal(QPoint(0, 0)), owner.size())
+                if args.x11:
+                    # Follow the monitor containing the editor. A small dialog
+                    # must not shrink the keyboard to the size of its own window.
+                    screen = app.screenAt(bounds.center()) or owner.screen()
+                    window.setScreen(screen)
+                    bounds = screen.availableGeometry()
+                window.setGeometry(bounds)
             window.setProperty("coveringNative", request.get("cover") is True)
             mask()
             external(True)  # Set before mapping, so the editor keeps focus.
             window.show()
-            if big_picture:
+            if use_owner:
                 window.raise_()
             shown_timer.start()
             startup_timeout.start()
@@ -425,19 +451,19 @@ def main():
     window.surfaceHeightChanged.connect(mask)
     window.widthChanged.connect(mask)
     window.heightChanged.connect(mask)
-    if big_picture:
-        # KWin clears _NET_ACTIVE_WINDOW when focus leaves Xwayland for a
-        # native Wayland app. Observe that edge even if the controller is idle.
+    if use_owner:
+        # Dismiss even when the controller is idle. KWin also clears this
+        # property on a transition from Xwayland to a native Wayland app.
         focus_watch = QProcess(app)
         focus_watch.readyReadStandardOutput.connect(focus_changed)
         focus_watch.finished.connect(lambda *_: app.exit(3))
         focus_watch.start("xprop", ["-spy", "-root", "_NET_ACTIVE_WINDOW"])
         if not focus_watch.waitForStarted(1000):
-            sys.exit("Could not watch the active Big Picture window.")
+            sys.exit("Could not watch the active X window.")
     event("ready", xid=xid)
     result = app.exec()
     worker.shutdown()
-    if big_picture:
+    if use_owner:
         focus_watch.kill()
         focus_watch.waitForFinished(1000)
     return result

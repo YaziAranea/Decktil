@@ -20,7 +20,7 @@ GAMING_FILES = (
     "accessible_inline.py", "auto_keyboard.py", "bigpicture_focus.py", "controller.py",
     "evdev_output.py", "focus.py", "inline_state.py", "kde_layout.py", "manual.py",
     "output.py", "overlay.py", "panel.py", "panel.qml", "search_space.py",
-    "session.py", "typed_context.py",
+    "session.py", "typed_context.py", "x11_session.py", "x11_output.py", "x11_field.py",
 )
 
 
@@ -34,7 +34,7 @@ def install_manager(source, data_dir):
                 "X-Deck-Plasma-Manager=true" not in menu.read_text().splitlines()):
             raise RuntimeError(f"An existing menu entry belongs to another application: {menu}")
         files = ["manager.py", "appearance_page.py", "browser_config.py", "controller_recovery.py",
-                 "setup.py", "steam_shortcuts.py", "LICENSE", "INSTALL.md",
+                 "setup.py", "x11_setup.py", "steam_shortcuts.py", "LICENSE", "INSTALL.md",
                  *("src/" + name for name in setup.RUNTIME_FILES),
                  *("experimental/gaming/" + name for name in GAMING_FILES)]
         payload = {name: (source / name).read_bytes() for name in files}

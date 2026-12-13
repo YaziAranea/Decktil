@@ -54,6 +54,18 @@ COPY = {
     "current_mixed": ("Режимы настроены по-разному. Выберите клавиатуру для всех трёх.",
                       "The modes have different settings. Choose a keyboard for all three."),
     "desktop_mode": ("Рабочий стол KDE", "KDE Desktop"),
+    "desktop_x11": ("Рабочий стол KDE · X11", "KDE Desktop · X11"),
+    "desktop_wayland": ("Рабочий стол KDE · Wayland", "KDE Desktop · Wayland"),
+    "x11_current_plasma": ("Decktil включён на рабочем столе X11.", "Decktil is enabled on the X11 desktop."),
+    "x11_current_steam": ("На рабочем столе X11 выбрана клавиатура Steam.", "The X11 desktop uses Steam Keyboard."),
+    "x11_current_mixed": ("Завершите настройку Decktil для X11.", "Finish setting up Decktil for X11."),
+    "x11_switch_plasma": ("Включаем Decktil для X11…", "Enabling Decktil for X11…"),
+    "x11_setup_intro": ("Обнаружен KDE Plasma X11. Откройте Steam и закройте игру. Для ввода на двух языках добавьте в KDE раскладки «Русская» и «Английская (США)».",
+                        "KDE Plasma X11 detected. Open Steam and close any running game. To type in both languages, add Russian and English (US) layouts in KDE."),
+    "x11_ready_plasma": ("Steam + X открывает клавиатуру, B скрывает её. Для ввода на двух языках добавьте в KDE русскую и английскую (США) раскладки. Личное обучение в X11 отключено.",
+                         "Steam + X opens the keyboard and B hides it. For both languages, add Russian and English (US) layouts in KDE. Personal learning is off on X11."),
+    "x11_ready_steam": ("Настройки X11 действуют только на этом рабочем столе. Wayland и игровой режим настраиваются отдельно.",
+                        "X11 settings apply to this desktop only. Wayland and Gaming Mode are configured separately."),
     "big_picture": ("Big Picture на рабочем столе", "Big Picture on the desktop"),
     "gaming_mode": ("Игровой режим SteamOS", "SteamOS Gaming Mode"),
     "provider_plasma": ("Decktil", "Decktil"),
@@ -114,8 +126,8 @@ COPY = {
     "trackpad_probe_scope": ("Проверяются касания, а не прокрутка или режим Steam. Настройки не меняются.",
                             "Checks touch input, not scrolling or Steam's layout. No settings are changed."),
     "trackpad_probe_failed": ("Не удалось запустить проверку.", "Could not run the trackpad check."),
-    "trackpad_error_probe_context": ("Проверка доступна на разблокированном рабочем столе KDE Wayland без запущенной игры.",
-                                    "Check trackpads on an unlocked KDE Wayland desktop with no game running."),
+    "trackpad_error_probe_context": ("Проверка доступна на разблокированном рабочем столе KDE без запущенной игры.",
+                                    "Check trackpads on an unlocked KDE desktop with no game running."),
     "trackpad_error_probe_disconnected": ("Контроллер отключился или устройство недоступно для чтения.",
                                          "The controller disconnected or could not be read."),
     "trackpad_reset": ("Перезапустить трекпады", "Restart trackpads"),
@@ -178,8 +190,8 @@ COPY = {
     "failed": ("Не удалось выполнить действие. Откройте технические сведения, исправьте указанную причину и повторите.",
                "The action could not finish. Open the technical details, address the reported problem and try again."),
     "no_status": ("Не удалось определить текущую клавиатуру.", "Could not determine the active keyboard."),
-    "desktop": ("Откройте мастер от обычного пользователя в настольном сеансе KDE Plasma на Wayland.",
-                "Open the manager as your regular user in a KDE Plasma Wayland desktop session."),
+    "desktop": ("Откройте мастер от обычного пользователя в настольном сеансе KDE Plasma на Wayland или X11.",
+                "Open the manager as your regular user in a KDE Plasma Wayland or X11 desktop session."),
     "missing_dep": ("Не хватает системного компонента. Проверьте его имя в технических сведениях. Нужна SteamOS с установленной Plasma Keyboard.",
                     "A system component is missing. Check its name in the technical details. SteamOS with Plasma Keyboard installed is required."),
     "game_open": ("Закройте игру, вернитесь на рабочий стол и повторите.", "Close the game, return to Desktop Mode and try again."),
@@ -240,6 +252,8 @@ def friendly_error(detail):
 
 
 def session_keyboards(state):
+    if state.get("desktop_backend") == "x11":
+        return {"desktop_mode": state["mode"]}
     providers = {"enabled": "plasma", "disabled": "steam", "missing": "steam",
                  "foreign": "foreign", "mixed": "mixed"}
     return {"desktop_mode": state["mode"],
@@ -304,6 +318,11 @@ class KeyboardWindow(Gtk.ApplicationWindow):
         self.refresh()
 
     def t(self, key):
+        backend = self.state.get("desktop_backend") if self.state else None
+        if key == "desktop_mode" and backend in ("x11", "wayland"):
+            key = "desktop_" + backend
+        elif backend == "x11" and "x11_" + key in COPY:
+            key = "x11_" + key
         return COPY[key][self.lang]
 
     def change_language(self, combo):
@@ -562,9 +581,10 @@ class KeyboardWindow(Gtk.ApplicationWindow):
             settings = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
             settings.get_style_context().add_class("deck-settings")
             settings.add(self.settings_row("appearance", "appearance_detail", "applications-graphics-symbolic"))
-            settings.add(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
-            learning = "learning_on" if self.state.get("personal_enabled") else "learning_off"
-            settings.add(self.settings_row("personal", learning, "accessories-dictionary-symbolic"))
+            if self.state.get("desktop_backend") != "x11":
+                settings.add(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
+                learning = "learning_on" if self.state.get("personal_enabled") else "learning_off"
+                settings.add(self.settings_row("personal", learning, "accessories-dictionary-symbolic"))
             chrome = self.state["chrome_accessibility"]
             if chrome != "unavailable" or self.state["chrome_managed"]:
                 settings.add(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))

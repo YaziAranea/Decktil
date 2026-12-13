@@ -17,7 +17,7 @@ class MenuInstallTests(unittest.TestCase):
         self.data = root / "app data"
         self.source.mkdir()
         for name in (start.LAUNCHER, "appearance_page.py", "browser_config.py", "controller_recovery.py",
-                     "setup.py", "steam_shortcuts.py", "INSTALL.md", "LICENSE"):
+                     "setup.py", "x11_setup.py", "steam_shortcuts.py", "INSTALL.md", "LICENSE"):
             shutil.copyfile(start.SOURCE / name, self.source / name)
         shutil.copytree(start.SOURCE / "src", self.source / "src", ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copytree(start.SOURCE / "experimental/gaming", self.source / "experimental/gaming",
@@ -45,6 +45,13 @@ class MenuInstallTests(unittest.TestCase):
         runpy.run_path(str(gaming / "install-pilot.py"))["build"](snapshot)
         self.assertTrue((snapshot / "experimental/gaming/panel.qml").is_file())
         self.assertTrue((snapshot / "src/DeckGameWordRow.qml").is_file())
+        self.assertFalse((snapshot / "experimental/gaming/x11_session.py").exists())
+        self.assertTrue(second.with_name("x11_setup.py").is_file())
+        x11 = self.data / "x11 snapshot"
+        x11.mkdir()
+        runpy.run_path(str(gaming / "install-pilot.py"))["build"](x11, x11=True)
+        for name in ("x11_session.py", "x11_output.py", "x11_field.py"):
+            self.assertEqual((x11 / "experimental/gaming" / name).read_bytes(), (gaming / name).read_bytes())
         for unit in ("decktil-bigpicture.service", "decktil-gaming-pilot.service"):
             self.assertTrue((gaming / unit).is_file())
 

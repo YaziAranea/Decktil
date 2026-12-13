@@ -189,7 +189,7 @@ def install_bindings(packages, snapshot, scratch):
         raise ValueError("These packages lack bindings for the current system Python.")
 
 
-def build(snapshot):
+def build(snapshot, *, x11=False):
     src = snapshot / "src"
     src.mkdir()
     for path in (ROOT / "src").iterdir():
@@ -205,6 +205,9 @@ def build(snapshot):
                  "manual.py", "bigpicture_focus.py", "evdev_output.py", "kde_layout.py",
                  "auto_keyboard.py", "inline_state.py", "accessible_inline.py", "typed_context.py", "search_space.py"):
         shutil.copyfile(HERE / name, gaming / name)
+    if x11:
+        for name in ("x11_session.py", "x11_output.py", "x11_field.py"):
+            shutil.copyfile(HERE / name, gaming / name)
     shutil.copyfile(ROOT / "LICENSE", snapshot / "LICENSE")
 
 
@@ -213,15 +216,15 @@ def base_directory():
     return Path.home() / ".local/share/decktil-gaming"
 
 
-def prepare_release(packages=None):
-    base = base_directory()
+def prepare_release(packages=None, *, x11_base=None):
+    base = x11_base if x11_base is not None else base_directory()
     releases = base / "releases"
     releases.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=base) as tmp:
         scratch = Path(tmp)
         snapshot = scratch / "snapshot"
         snapshot.mkdir()
-        build(snapshot)
+        build(snapshot, x11=x11_base is not None)
         qt_import = "from PyQt6 import QtCore, QtGui, QtNetwork, QtQml, QtQuick"
         if packages or subprocess.run(["/usr/bin/python3", "-IB", "-c", qt_import],
                                       stderr=subprocess.DEVNULL).returncode:
@@ -234,6 +237,8 @@ from PyQt6 import QtCore, QtGui, QtQml, QtQuick
 sys.path.insert(0, str(Path(sys.argv[1]) / 'experimental/gaming'))
 import session, focus, overlay, manual, bigpicture_focus, evdev_output, kde_layout
 import auto_keyboard, inline_state, accessible_inline
+if (Path(sys.argv[1]) / "experimental/gaming/x11_session.py").is_file():
+    import x11_session
 """
         subprocess.run(["/usr/bin/python3", "-IB", "-c", code, str(snapshot)], check=True)
         release = releases / snapshot_digest(snapshot)
@@ -255,8 +260,8 @@ def snapshot_digest(folder):
     return digest.hexdigest()
 
 
-def current_release():
-    current = base_directory() / "current"
+def current_release(base=None):
+    current = (base or base_directory()) / "current"
     if current.is_symlink():
         target = os.readlink(current)
         if re.fullmatch(r"releases/[a-f0-9]{64}", target):
@@ -266,9 +271,9 @@ def current_release():
     raise RuntimeError(f"Unrecognized Decktil snapshot link: {current}")
 
 
-def select_release(target):
-    base = base_directory()
-    if current_release() == target:
+def select_release(target, *, base=None):
+    base = base or base_directory()
+    if current_release(base) == target:
         return
     if target is None:
         (base / "current").unlink()

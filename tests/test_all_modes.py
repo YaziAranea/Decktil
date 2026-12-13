@@ -25,7 +25,7 @@ class AllModes(unittest.TestCase):
         self.fullscreen = setup.fullscreen_installer()
         self.enterContext(patch.object(setup, "fullscreen_installer", return_value=self.fullscreen))
         self.enterContext(patch.object(self.fullscreen, "base_directory", return_value=self.root / "game"))
-        self.enterContext(patch.object(setup, "desktop_session", return_value=True))
+        self.enterContext(patch.object(setup, "desktop_backend", return_value="wayland"))
         self.enterContext(patch.object(setup, "installation", return_value=("manual", True, 0x90000001)))
         self.desktop = {"active": False, "enabled": False, "method": "original",
                         "policy": {"mode": 0, "raw": "0"}}

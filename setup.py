@@ -131,10 +131,11 @@ def module(path):
 
 
 def preflight():
-    if os.geteuid()==0 or "KDE" not in os.environ.get("XDG_CURRENT_DESKTOP","").split(":") or os.environ.get("XDG_SESSION_TYPE")!="wayland":
-        raise RuntimeError("Run this as your Desktop user in a KDE Plasma Wayland session")
-    for binary in ("python3","steam","steamos-add-to-steam","plasma-keyboard","qdbus6","kreadconfig6",
-                   "kwriteconfig6","systemctl","xdotool"):
+    if os.geteuid() == 0 or not desktop_session():
+        raise RuntimeError("Run this as your Desktop user in a KDE Plasma Wayland or X11 session")
+    platform_tools = ("xprop",) if desktop_backend() == "x11" else ("qdbus6", "kreadconfig6", "kwriteconfig6")
+    for binary in ("python3", "steam", "steamos-add-to-steam", "plasma-keyboard", "systemctl",
+                   "xdotool", *platform_tools):
         if not shutil.which(binary):
             raise RuntimeError(f"Missing prerequisite: {binary}")
     cmd("/usr/bin/python3","-c","import dbus; from gi.repository import GLib, GLibUnix")
@@ -320,9 +321,24 @@ def store_mode(settings):
         mode_file().unlink(missing_ok=True)
 
 
+def desktop_backend():
+    # A native Wayland session also exports DISPLAY for Xwayland clients.
+    if ("KDE" not in os.environ.get("XDG_CURRENT_DESKTOP", "").split(":")
+            or os.environ.get("GAMESCOPE_WAYLAND_DISPLAY")):
+        return None
+    kind = os.environ.get("XDG_SESSION_TYPE")
+    if kind == "wayland" or (kind == "x11" and os.environ.get("DISPLAY")):
+        return kind
+    return None
+
+
 def desktop_session():
-    return (os.environ.get("XDG_SESSION_TYPE") == "wayland"
-            and "KDE" in os.environ.get("XDG_CURRENT_DESKTOP", "").split(":"))
+    return desktop_backend() is not None
+
+
+def x11_adapter():
+    import x11_setup
+    return x11_setup.Desktop(sys.modules[__name__])
 
 
 def configured_shortcut():
@@ -477,6 +493,9 @@ def transaction_file():
 
 def status(state):
     kind, prepared, appid = installation(state)
+    backend = desktop_backend()
+    if backend == "x11":
+        return x11_adapter().status(state, kind, prepared, appid)
     session = desktop_session()
     repairable = kind == "managed" and not prepared and managed_runtime_repairable(state)
     mode = "steam" if kind == "missing" else "mixed"
@@ -494,7 +513,7 @@ def status(state):
     return {"installation": kind, "mode": mode, "prepared": prepared,
             "setup_complete": kind == "manual" or (kind == "managed" and not first_setup),
             "shortcut_appid": appid, "can_switch": (prepared or repairable) and session,
-            "supported_session": session, "recovery_pending": recovery,
+            "supported_session": session, "desktop_backend": backend, "recovery_pending": recovery,
             "personal_enabled": personal.enabled(), **fullscreen_installer().status(UNIT.parent),
             **browser_config.status(STATE_DIR / "chrome-accessibility.json")}
 
@@ -840,6 +859,8 @@ def finish_transaction(pending):
 
 
 def switch_all(state, choice, *, uninstall=False):
+    if desktop_backend() == "x11":
+        return x11_adapter().switch(state, choice, uninstall=uninstall)
     if not desktop_session():
         raise RuntimeError("Use the keyboard switcher in KDE Plasma Desktop Mode on Wayland")
     fullscreen = fullscreen_installer()
@@ -932,17 +953,18 @@ def switch_all(state, choice, *, uninstall=False):
             fullscreen.uninstall(UNIT.parent)
 
 
-def remove(state):
+def remove(state, *, x11_only=False):
     if not MANIFEST.exists():
         print("No managed installation.")
         return
-    settings = resume_interrupted(load_mode())
-    if str(UNIT) in state["files"] and UNIT.exists():
-        cmd("systemctl","--user","disable","--now",UNIT_NAME)
-    if "original_policy" in settings and policy_now() == settings.get("applied_policy"):
-        set_policy(settings["original_policy"])
-    if "previous_method" in state and method()==str(ENTRY):
-        set_method(settings.get("steam_method", state["previous_method"]))
+    if not x11_only:
+        settings = resume_interrupted(load_mode())
+        if str(UNIT) in state["files"] and UNIT.exists():
+            cmd("systemctl","--user","disable","--now",UNIT_NAME)
+        if "original_policy" in settings and policy_now() == settings.get("applied_policy"):
+            set_policy(settings["original_policy"])
+        if "previous_method" in state and method()==str(ENTRY):
+            set_method(settings.get("steam_method", state["previous_method"]))
     remove_offline_binding(state)
     # The runtime regenerates this template when desktop bindings change.
     # Its most recent generated hash distinguishes that from a user's edit.
@@ -960,7 +982,8 @@ def remove(state):
     cmd("systemctl","--user","daemon-reload")
     digest_file.unlink(missing_ok=True)
     MANIFEST.unlink()
-    store_mode({})
+    if not x11_only:
+        store_mode({})
     print("Removed the adapter. In Steam, remove the non-Steam shortcut ‘Deck Plasma Keyboard Controls’.")
     print("Use Manage → Remove non-Steam game. Your desktop controller layout was not edited.")
 
@@ -1045,9 +1068,14 @@ def main():
         elif args.action == "enable":
             switch_all(state, "plasma")
         elif args.action == "remove":
-            switch_all(state, "steam", uninstall=True)
-            remove(load_manifest())
-            browser_config.configure("off", STATE_DIR / "chrome-accessibility.json")
+            if desktop_backend() == "x11":
+                x11_adapter().remove(state)
+            else:
+                switch_all(state, "steam", uninstall=True)
+                if MANIFEST.exists():
+                    x11_adapter().uninstall()
+                remove(load_manifest())
+                browser_config.configure("off", STATE_DIR / "chrome-accessibility.json")
         else:
             {"prepare":prepare,"bind":bind,"enable":enable,"remove":remove}[args.action](state)
 
