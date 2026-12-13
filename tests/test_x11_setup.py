@@ -167,3 +167,115 @@ class Installer(unittest.TestCase):
             setup.switch_all(self.before, "plasma")
         self.assertEqual(self.x.unit.read_text(), "another service")
         self.assertEqual(self.calls, [])
+
+    def test_first_start_failure_restores_shared_appid_and_manifest_then_allows_retry(self):
+        self.install.return_value = ("managed", True, None)
+        path = setup.APP / "steam-shortcut.json"
+        for previous in (None, b'{"appid": 2516582401}'):
+            with self.subTest(previous=previous), patch.object(setup, "lookup", return_value=self.id), \
+                    patch.object(setup, "cmd"):
+                if previous:
+                    path.write_bytes(previous)
+                    self.before["files"][str(path)] = setup.digest(previous)
+                setup.record(self.before)
+                self.fail_once = True
+                with self.assertRaises(subprocess.CalledProcessError):
+                    setup.switch_all(setup.load_manifest(), "plasma")
+                self.assertEqual(setup.load_manifest(), self.before)
+                self.assertFalse(self.x.pending.exists() or self.x.unit.exists())
+                self.assertEqual(path.read_bytes() if path.is_file() else None, previous)
+        with patch.object(setup, "lookup", return_value=self.id), patch.object(setup, "cmd"):
+            setup.switch_all(setup.load_manifest(), "plasma")
+        self.assertTrue(setup.load_manifest()["x11_ready"])
+        self.assertEqual(setup.configured_shortcut(), self.id)
+
+    def test_template_error_preserves_concurrent_edit_and_does_not_claim_the_shortcut(self):
+        self.install.return_value = ("managed", True, None)
+        setup.record(self.before)
+        path = setup.APP / "steam-shortcut.json"
+
+        def command(*args):
+            if args[-1] == "enter":
+                path.write_bytes(b"local edit")
+                raise RuntimeError("template error")
+
+        with patch.object(setup, "lookup", return_value=self.id), patch.object(setup, "cmd", side_effect=command):
+            with self.assertRaisesRegex(RuntimeError, "template error"):
+                setup.switch_all(setup.load_manifest(), "plasma")
+        self.assertEqual(path.read_bytes(), b"local edit")
+        self.assertEqual(setup.load_manifest(), self.before)
+        self.assertFalse(self.x.pending.exists() or self.x.unit.exists())
+
+    def test_interrupted_first_setup_restores_id_before_retry(self):
+        self.install.return_value = ("managed", True, None)
+        setup.record(self.before)
+        with patch.object(setup, "lookup", return_value=self.id), \
+                patch.object(setup, "cmd", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                setup.switch_all(setup.load_manifest(), "plasma")
+        self.assertTrue(self.x.pending.exists())
+        setup.switch_all(setup.load_manifest(), "steam")
+        self.assertEqual(setup.load_manifest(), self.before)
+        self.assertFalse((setup.APP / "steam-shortcut.json").exists())
+
+    def test_partial_disable_rolls_back_to_active_keyboard(self):
+        setup.switch_all(self.before, "plasma")
+        old = self.pack.current_release(self.x.base)
+
+        def partial(action, *args):
+            self.systemctl(action, *args)
+            if action == "disable":
+                raise RuntimeError("disable failed")
+
+        with patch.object(self.pack, "systemctl", side_effect=partial), self.assertRaisesRegex(RuntimeError, "disable"):
+            setup.switch_all(self.before, "steam")
+        self.assertTrue(self.active and self.enabled)
+        self.assertEqual(self.pack.current_release(self.x.base), old)
+        self.assertFalse(self.x.pending.exists())
+
+    def test_active_wayland_blocks_recovery_and_removal_before_any_writes(self):
+        setup.switch_all(self.before, "plasma")
+        self.x.pending.write_text(json.dumps(dict(installed=False, active=False, enabled=False, release=None)))
+        self.calls.clear()
+        with patch.object(setup, "unit_state", return_value=(True, True)), self.assertRaisesRegex(RuntimeError, "Wayland"):
+            self.x.remove(self.before)
+        self.assertTrue(self.x.pending.exists() and self.x.unit.exists())
+        self.assertEqual(self.calls, [])
+
+    def test_failed_disabled_service_reports_stock_and_status_errors_keep_recovery_available(self):
+        setup.switch_all(self.before, "plasma")
+        with patch.object(self.pack, "unit_flags", return_value=dict(active=False, enabled=False, failed=True)):
+            self.assertEqual(setup.status(self.before)["mode"], "steam")
+        with patch.object(self.pack, "unit_flags", side_effect=subprocess.CalledProcessError(1, ["systemctl"])):
+            self.assertEqual(setup.status(self.before)["mode"], "mixed")
+
+    def test_appid_change_during_verification_does_not_start_panel_or_replace_edit(self):
+        self.install.return_value = ("managed", True, None)
+        setup.record(self.before)
+        path = setup.APP / "steam-shortcut.json"
+        edit = b'{"appid": 2516582401}'
+
+        def command(*args):
+            if args[-1] == "leave":
+                path.write_bytes(edit)
+
+        with patch.object(setup, "lookup", return_value=self.id), patch.object(setup, "cmd", side_effect=command):
+            with self.assertRaisesRegex(RuntimeError, "changed during verification"):
+                setup.switch_all(setup.load_manifest(), "plasma")
+        self.assertEqual(path.read_bytes(), edit)
+        self.assertEqual(setup.load_manifest(), self.before)
+        self.assertNotIn("start", self.calls)
+
+    def test_interrupted_x11_install_does_not_overwrite_later_wayland_setup(self):
+        self.install.return_value = ("managed", True, None)
+        setup.record(self.before)
+        with patch.object(setup, "lookup", return_value=self.id), \
+                patch.object(setup, "cmd", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            setup.switch_all(setup.load_manifest(), "plasma")
+        later = setup.load_manifest()
+        later["enabled"] = True
+        later["previous_method"] = "old.desktop"
+        setup.record(later)
+        setup.switch_all(setup.load_manifest(), "steam")
+        self.assertEqual(setup.load_manifest(), later)
+        self.assertEqual(setup.configured_shortcut(), self.id)

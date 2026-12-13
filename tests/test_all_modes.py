@@ -108,6 +108,15 @@ class AllModes(unittest.TestCase):
         desktop.assert_not_called()
         self.assertEqual(set(self.fullscreen.status(self.units).values()), {"disabled"})
 
+    def test_active_x11_service_prevents_wayland_from_releasing_the_shared_profile(self):
+        self.units.mkdir(parents=True)
+        (self.units / "decktil-x11.service").write_text("[Service]\n")
+        with patch.object(self.fullscreen, "unit_flags", return_value={"active": True}), \
+                patch.object(setup, "switch_mode") as desktop, self.assertRaisesRegex(RuntimeError, "X11"):
+            setup.switch_all({}, "steam")
+        desktop.assert_not_called()
+        self.assertFalse(setup.transaction_file().exists())
+
     def test_foreign_service_survives_with_desktop_untouched(self):
         self.units.mkdir(parents=True)
         foreign = self.units / self.fullscreen.BIG_PICTURE_UNIT

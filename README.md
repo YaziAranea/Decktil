@@ -2,7 +2,7 @@
 
 Decktil адаптирует экранную клавиатуру KDE Plasma для двух трекпадов Steam Deck. Установщик сам определяет сеанс KDE Plasma и выбирает клавиатуру для Wayland или X11. Из Wayland также можно настроить Big Picture и игровой режим SteamOS. Набирайте текст с тактильным откликом и подсказками на русском и английском.
 
-[Скачать для Steam Deck](https://github.com/YaziAranea/Decktil/releases/latest). В разделе **Assets** скачайте архив **Decktil.tar.gz**. В режиме рабочего стола распакуйте его и откройте **Decktil.desktop**. Затем менеджер можно открыть из меню приложений по названию **Decktil**.
+[Стабильный выпуск](https://github.com/YaziAranea/Decktil/releases/latest) · [Версия с поддержкой KDE X11](https://github.com/YaziAranea/Decktil/releases/tag/v0.9.0). В разделе **Assets** скачайте архив **Decktil.tar.gz**. В режиме рабочего стола распакуйте его и откройте **Decktil.desktop**. Затем менеджер можно открыть из меню приложений по названию **Decktil**.
 
 ## Игровой режим и Big Picture
 

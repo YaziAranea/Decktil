@@ -1,8 +1,27 @@
 """Identify ordinary focused X11 text fields without reading their contents."""
+from collections.abc import Mapping
 import subprocess
 
 import dbus
 from field_return import ACCESSIBLE, accessibility_calls, focused_entry
+
+
+def ordinary_field(attributes):
+    """All type hints must agree that this is an ordinary text editor."""
+    if not isinstance(attributes, Mapping):
+        return False
+    allowed = ("", "text", "search", "textarea")
+    for key, value in attributes.items():
+        key, value = str(key).strip().lower(), str(value).strip().lower()
+        if key in ("text-input-type", "input-type", "type") and value not in allowed:
+            return False
+        if key in ("password", "protected", "sensitive") and value not in ("0", "false", "no"):
+            return False
+        # Autocomplete can identify a login, payment, or one-time-code
+        # field even when the widget advertises itself as plain text.
+        if key in ("autocomplete", "html-autocomplete") and value not in ("", "on"):
+            return False
+    return True
 
 
 def editor(xid):
@@ -23,10 +42,7 @@ def editor(xid):
             if entry is None:
                 return None
             attrs = call(entry, ACCESSIBLE, "GetAttributes")
-            if str(attrs.get("text-input-type", "")).lower() not in ("", "text", "search"):
-                return None
-            if any(str(attrs.get(k, "")).lower() in ("true", "1", "password")
-                   for k in ("password", "protected", "sensitive", "input-type", "type")):
+            if not ordinary_field(attrs):
                 return None
             return (xid, pid, *entry)
     except (dbus.DBusException, OSError, subprocess.SubprocessError, TypeError, ValueError, IndexError):

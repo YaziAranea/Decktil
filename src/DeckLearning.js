@@ -123,7 +123,18 @@ function confirm(state, text, pos, locale) {
     const count = acknowledged(state, text, pos)
     if (!count)
         return null
-    const edits = state.edits.splice(0, count)
+    // The editor may acknowledge a whole burst at once. A separator
+    // erased inside that burst never confirmed a word. Cancel only
+    // individual keystrokes, preserving choices and replacement edits.
+    const edits = []
+    for (const edit of state.edits.splice(0, count)) {
+        const last = edits[edits.length - 1]
+        if (edit.erase && last && !last.erase && !last.choice
+                && !last.replaceLength && last.text.length === 1)
+            edits.pop()
+        else
+            edits.push(edit)
+    }
     const result = []
     for (const edit of edits)
         apply(state, edit, locale.startsWith("ru"), result)

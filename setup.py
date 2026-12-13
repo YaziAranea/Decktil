@@ -510,8 +510,11 @@ def status(state):
             appid = lookup(ROOT, HELPER)
         except (OSError, ValueError, RuntimeError):
             pass
+    # X11 has already verified this same Steam shortcut and template. Skip
+    # the template wizard, but keep the first Wayland enable() transaction.
+    shared_ready = bool(state.get("x11_ready") and prepared and appid)
     return {"installation": kind, "mode": mode, "prepared": prepared,
-            "setup_complete": kind == "manual" or (kind == "managed" and not first_setup),
+            "setup_complete": kind == "manual" or (kind == "managed" and (not first_setup or shared_ready)),
             "shortcut_appid": appid, "can_switch": (prepared or repairable) and session,
             "supported_session": session, "desktop_backend": backend, "recovery_pending": recovery,
             "personal_enabled": personal.enabled(), **fullscreen_installer().status(UNIT.parent),
@@ -581,7 +584,7 @@ def resume_interrupted(settings):
 
 
 def switch_mode(state, choice):
-    if not desktop_session():
+    if desktop_backend() != "wayland":
         raise RuntimeError("Use the keyboard switcher in KDE Plasma Desktop Mode on Wayland")
     kind, prepared, _ = installation(state)
     if kind not in ("managed", "manual") or not prepared:
@@ -746,7 +749,8 @@ MANUAL_BASELINES = {
                         "10fb1f1fcbbf65e986888bf226ad474681b12a29c454767e024f1c3e95e1f44b",
                         "79bae882d742bb90efac4316d984a986da6401bae29a4263308defd565eed652"},
     "DeckLearning.js": {"f9e0b4fe393be63260ef822c5c2d7f8102e6cae6fc2b46b46e9f0ade9916e5e9",
-                        "c69785f8f3991ead65cf531965773988d9b7cd03ab8d9d82efb61dc333290fa6"},
+                        "c69785f8f3991ead65cf531965773988d9b7cd03ab8d9d82efb61dc333290fa6",
+                        "c1000b3852672ec8ff04a79feb51b0ea8c640311e6b3e54e38a0941839ffc737"},
     "DeckPersonal.qml": {"f596ab5aa967de4df1c806c093c42f8455c3c913832f06bfa3023733cab718e5"},
 }
 OLD_PROFILE_BLOCK = "27441fbd2a7e9d4397b9d1107ba6dc43f059fb967d7daf11b446209cac6ed00b"
@@ -864,6 +868,11 @@ def switch_all(state, choice, *, uninstall=False):
     if not desktop_session():
         raise RuntimeError("Use the keyboard switcher in KDE Plasma Desktop Mode on Wayland")
     fullscreen = fullscreen_installer()
+    # The two user services share Steam's temporary controller profile.
+    # An update or rollback must not release it under another active desktop.
+    x11_unit = UNIT.with_name("decktil-x11.service")
+    if x11_unit.is_file() and fullscreen.unit_flags(x11_unit.name)["active"]:
+        raise RuntimeError("An X11 keyboard service is still active. Close the other desktop session first.")
     base = fullscreen.base_directory()
     base.mkdir(parents=True, exist_ok=True)
     with (base / ".install.lock").open("a") as lock:

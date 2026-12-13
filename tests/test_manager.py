@@ -59,6 +59,11 @@ def private_session(root):
     import manager
     from gi.repository import Gio, GLib, Gtk
 
+    assert manager.friendly_error("Finish the interrupted Wayland update in Plasma Wayland first") == "finish_wayland"
+    for backend in ("X11", "Wayland"):
+        assert manager.friendly_error(
+            f"A {backend} keyboard service is still active. Close the other desktop session first."
+        ) == "other_desktop"
     manager.SETUP = root / "setup.py"
     app = Gtk.Application(application_id="local.deck.PrivateKeyboardTest",
                           flags=Gio.ApplicationFlags.NON_UNIQUE)
@@ -259,6 +264,8 @@ def private_session(root):
     assert window.state["mode"] == "steam" and window.page == "choose"
     state.update(installation="manual", desktop_backend="x11", mode="steam", prepared=True,
                  setup_complete=True, can_switch=True, chrome_accessibility="unavailable", chrome_managed=False)
+    # A shared Chrome setting must never expose the Wayland-only switch on X11.
+    state.update(chrome_accessibility="on", chrome_managed=True)
     del state["big_picture"], state["gaming_mode"]
     fixture.write_text(json.dumps(state))
     click("refresh")
@@ -270,6 +277,10 @@ def private_session(root):
     finish()
     check_summary("plasma", "plasma")
     assert has_text(window.t("x11_ready_plasma"))
+    window.language.set_active(1)
+    assert has_text("KDE Desktop · X11")
+    assert has_text(window.t("x11_ready_plasma"))
+    window.language.set_active(0)
     click("steam")
     finish()
     check_summary("steam", "steam")

@@ -195,6 +195,34 @@ class DesktopTests(unittest.TestCase):
         d.report(report(touch=3, triggers=(12000, 10000)), self.now + .8)
         self.assertEqual(self.sent[-1]["values"][5:7], (3, 3))
 
+    def test_changed_steam_x_binding_after_erase_cannot_delete(self):
+        self.show()
+        d = self.desktop
+        d.report(report(x=True), self.now + .5)
+        self.assertEqual(self.sent[-1]["values"][5], ERASE_BUTTON)
+        d.report(report(), self.now + .6)
+        d.keys._desktop_x_enabled.return_value = False
+        d.report(report(x=True), self.now + .7)
+        d.report(report(x=True), self.now + 1.)
+        self.assertEqual(self.sent[-1]["values"][5:7], (0, 0))
+
+    def test_profile_interruption_forgets_context_and_cancels_held_keys(self):
+        self.show()
+        d = self.desktop
+        d.event({"op": "text", "token": d.token, "text": "cat"}, self.now + .5)
+        d.report(report(x=True), self.now + .55)
+        d.profile.sync.side_effect = None
+        d.profile.sync.return_value = False
+        d.tick(self.now + .6)
+        self.assertFalse(d.pinned)
+        self.assertFalse(d.words.text)
+        self.assertIn({"op": "frame", "values": [0] * 10}, self.sent)
+        self.assertEqual([msg["text"] for msg in self.sent if msg["op"] == "prediction"], ["cat", ""])
+        d.profile.sync.return_value = True
+        d.tick(self.now + .7)
+        d.report(report(x=True), self.now + .8)
+        self.assertEqual(self.sent[-1]["values"][5:7], (0, 0))
+
     def test_reject_stale_event_and_other_window(self):
         self.show()
         d = self.desktop
@@ -217,6 +245,18 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(self.output.received, ["ab"])
         self.assertFalse(d.words.text)
         self.assertFalse(d.pending_learning)
+        self.assertFalse(any(message["op"] == "prediction" for message in self.sent))
+
+    def test_no_prediction_when_recipient_changes_during_delivery(self):
+        self.show()
+        d = self.desktop
+        def change_field(value, guard):
+            self.assertTrue(guard())
+            self.editor.return_value = None
+            return True
+        self.output.text = change_field
+        d.event({"op": "text", "token": d.token, "text": "a"}, self.now + .5)
+        self.assertFalse(d.words.text)
         self.assertFalse(any(message["op"] == "prediction" for message in self.sent))
 
     def test_suggestion_not_delivered_in_other_field(self):

@@ -62,6 +62,10 @@ COPY = {
     "x11_switch_plasma": ("Включаем Decktil для X11…", "Enabling Decktil for X11…"),
     "x11_setup_intro": ("Обнаружен KDE Plasma X11. Откройте Steam и закройте игру. Для ввода на двух языках добавьте в KDE раскладки «Русская» и «Английская (США)».",
                         "KDE Plasma X11 detected. Open Steam and close any running game. To type in both languages, add Russian and English (US) layouts in KDE."),
+    "other_desktop": ("Decktil ещё работает в другом сеансе KDE. Сохраните работу, выйдите из того сеанса и повторите переключение.",
+                      "Decktil is still running in another KDE session. Save your work, sign out of that session and try switching again."),
+    "finish_wayland": ("Сначала войдите в Plasma Wayland и завершите прерванное переключение в Decktil. Затем вернитесь в X11.",
+                       "Sign in to Plasma Wayland and finish the interrupted switch in Decktil. Then return to X11."),
     "x11_ready_plasma": ("Steam + X открывает клавиатуру, B скрывает её. Для ввода на двух языках добавьте в KDE русскую и английскую (США) раскладки. Личное обучение в X11 отключено.",
                          "Steam + X opens the keyboard and B hides it. For both languages, add Russian and English (US) layouts in KDE. Personal learning is off on X11."),
     "x11_ready_steam": ("Настройки X11 действуют только на этом рабочем столе. Wayland и игровой режим настраиваются отдельно.",
@@ -236,6 +240,8 @@ def friendly_error(detail):
         ("chrome_unavailable", ("google chrome flatpak is not installed",)),
         ("picker_only", ("single registered helper", "existing binding", "use the steam template picker")),
         ("need_exit", ("choose steam > exit", "steam exits")),
+        ("other_desktop", ("close the other desktop session first",)),
+        ("finish_wayland", ("finish the interrupted wayland update",)),
         ("desktop", ("wayland session", "desktop user", "plasma wayland")),
         ("missing_dep", ("missing prerequisite", "no module named", "filesystem ru/en", "no such file or directory")),
         ("game_open", ("focus the plasma desktop", "not using its desktop configuration", "running game")),
@@ -586,7 +592,8 @@ class KeyboardWindow(Gtk.ApplicationWindow):
                 learning = "learning_on" if self.state.get("personal_enabled") else "learning_off"
                 settings.add(self.settings_row("personal", learning, "accessories-dictionary-symbolic"))
             chrome = self.state["chrome_accessibility"]
-            if chrome != "unavailable" or self.state["chrome_managed"]:
+            if (self.state.get("desktop_backend") != "x11"
+                    and (chrome != "unavailable" or self.state["chrome_managed"])):
                 settings.add(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
                 settings.add(self.settings_row("chrome", "chrome_" + chrome, "web-browser-symbolic"))
             self.body.pack_start(settings, False, False, 0)
@@ -717,6 +724,8 @@ class KeyboardWindow(Gtk.ApplicationWindow):
                     raise ValueError("Missing setup status: " + key)
             if state["chrome_accessibility"] not in ("unavailable", "off", "on", "mixed"):
                 raise ValueError("Unexpected Chrome setup status")
+            if state.get("desktop_backend") not in (None, "wayland", "x11"):
+                raise ValueError("Unknown desktop session")
             session_keyboards(state)  # Reject unknown or missing service states before rendering.
             self.state = state
             self.error = previous_error

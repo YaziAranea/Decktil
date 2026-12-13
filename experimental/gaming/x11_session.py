@@ -167,7 +167,7 @@ class Desktop(Pilot):
         self.profile = Profile()
         self.keys = DesktopKeys(bus, self)
         self.deadline = self.open_after = self.next_field = self.native_until = 0.
-        self.pinned = False
+        self.pinned = self.erasing = False
 
     def request(self, now):
         if self.target is not None or not self.ready or self.keys.client_ui:
@@ -181,7 +181,7 @@ class Desktop(Pilot):
         if self.target is not None:
             self.keys.want_open = False
             self.keys.echo_until = time.monotonic() + .85
-        self.pinned = False
+        self.pinned = self.erasing = False
         self.native_until = 0.
         super().stop()
 
@@ -194,11 +194,14 @@ class Desktop(Pilot):
             return
         self.last_report_at = now
         self.last_report = packet
-        self.keys.update(bool(packet[9] & 0x20), bool(packet[8] & 0x40), bool(packet[8] & 0x20),
-                         panel_visible=self.target is not None)
+        guide, x_down = bool(packet[9] & 0x20), bool(packet[8] & 0x40)
+        erase = self.keys.update(guide, x_down, bool(packet[8] & 0x20),
+                                 panel_visible=self.target is not None)
         if self.visible and self.pinned and not self.keys.client_ui:
-            # Steam's own X action can be customized. Preserve that assignment.
-            if packet[8] & 0x40 and not self.keys.edit_echo:
+            # Only a fresh accepted X edge starts an erase. edit_echo can
+            # outlive that press to suppress delayed Steam log events.
+            self.erasing = x_down and not guide and (erase or self.erasing)
+            if x_down and not self.erasing:
                 packet = packet[:8] + bytes([packet[8] & ~0x40]) + packet[9:]
             values = self.frames.feed(packet, now)
             if values is not None:
@@ -210,9 +213,12 @@ class Desktop(Pilot):
     def completion_field_matches(self, field):
         return field is not None and field == editor(self.target)
 
-    def update_words(self, field, *, inserted="", action=None, **_):
+    def update_words(self, field, *, inserted="", action=None, delivered_at=None, **_):
         # Never learn X11 text. Retain only the current field's typed suffix
-        # when accessibility positively identifies a non-password editor.
+        # if accessibility still identifies the same non-password editor
+        # after delivery. A form may change fields inside one X11 window.
+        if delivered_at is not None and field is not None and not self.completion_field_matches(field):
+            field = None
         if self.words.update(field, inserted=inserted, action=action) and self.visible:
             self.send({"op": "prediction", "token": self.token,
                        "revision": self.words.revision, "text": self.words.text})
@@ -229,7 +235,7 @@ class Desktop(Pilot):
         owner = self.target
         super().stop()
         self.target = owner
-        self.pinned = False
+        self.pinned = self.erasing = False
         self.native_until = now + 1.4
         self.open_after = now + .1
         self.deadline = now + 4.
@@ -284,10 +290,11 @@ class Desktop(Pilot):
             return
         if not pinned:
             if self.pinned:
-                self.pinned = False
+                self.pinned = self.erasing = False
                 self.deadline = now + 2.
                 self.frames.reset()
                 self.send({"op": "frame", "values": [0] * 10})
+                self.update_words(None)
             return
         self.pinned = True
         if self.sink is None:

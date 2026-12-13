@@ -76,6 +76,14 @@ QtObject {
             same(train("pasted word", [" "]), [], "a separator never learns clipboard or existing text")
             same(train("pre", Array.from("fix ")), [], "ignore partial words started outside Decktil")
             same(train("", Array.from("visit.tld someone@example.org ")), [], "exclude URLs and addresses")
+            same(train("", Array.from("chat <<<<<")), [],
+                 "never learn a word deleted before the first acknowledgement")
+            same(train("", Array.from("hi word <<<<<longer ")), [
+                {word: "hi", previous: []}, {word: "longer", previous: ["hi"]}
+            ], "a rewritten word preserves the previous confirmed word")
+            same(train("", Array.from("мой код,<<<<дом "), "ru_RU"), [
+                {word: "мой", previous: []}, {word: "дом", previous: ["мой"]}
+            ], "erased punctuation does not commit a deleted Russian word")
             same(train("", Array.from("nice loott< ")), [
                 {word: "nice", previous: []}, {word: "loot", previous: ["nice"]}
             ], "coalesced native events, backspace correction and phrase")

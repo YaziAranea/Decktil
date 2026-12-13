@@ -21,6 +21,25 @@ class PredictionField(unittest.TestCase):
         self.assertNotEqual(first, x11_field.editor(7))
         self.assertTrue(all(call.args[2] == "GetAttributes" for call in self.call.call_args_list))
 
+    def test_all_field_hints_must_be_ordinary(self):
+        for name in ("type", "text-input-type", "input-type"):
+            for value in ("email", "url", "number", "tel", " Password "):
+                with self.subTest(name=name, value=value):
+                    self.call.return_value = {"text-input-type": "text", name: value}
+                    self.assertIsNone(x11_field.editor(7))
+        for attrs in ({"autocomplete": "current-password"}, {"AUTOCOMPLETE": "one-time-code"},
+                      {"html-autocomplete": "section-order billing cc-number"},
+                      {"sensitive": "yes"}, {"protected": "TRUE"}, {"password": ""}, None, []):
+            with self.subTest(attrs=attrs):
+                self.call.return_value = attrs
+                self.assertIsNone(x11_field.editor(7))
+
+    def test_typical_non_private_widgets(self):
+        for attrs in ({}, {"type": "textarea"}, {"input-type": "SEARCH", "protected": "false"},
+                      {"text-input-type": "text", "autocomplete": "on"}):
+            self.call.return_value = attrs
+            self.assertIsNotNone(x11_field.editor(7))
+
     def test_sensitive_unknown_and_inaccessible(self):
         for attrs in ({"password": "true"}, {"type": "password"}, {"text-input-type": "email"},
                       {"text-input-type": "password"}, {"protected": "1"}):

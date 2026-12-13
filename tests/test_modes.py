@@ -236,6 +236,21 @@ class Modes(unittest.TestCase):
         self.assertEqual(self.current, original)
         self.assertFalse(setup.mode_file().exists())
 
+    def test_existing_x11_template_skips_wizard_but_still_initializes_wayland(self):
+        data = self.files(managed=True, complete=False)
+        data["x11_ready"] = True
+        setup.record(data)
+        self.current.update(method="other.desktop", active=False, enabled=False)
+        info = setup.status(data)
+        self.assertTrue(info["setup_complete"])
+        self.assertEqual(info["mode"], "steam")
+
+        def enable_first(state):
+            self.current.update(method=str(setup.ENTRY), active=True, enabled=True)
+        with patch.object(setup, "enable", side_effect=enable_first) as enable:
+            setup.switch_mode(data, "plasma")
+        enable.assert_called_once_with(data)
+
     def test_policy_restores_implicit_key_after_kwin_persists_typed_mode(self):
         config = {"raw": "0", "mode": 0}
         panel = Mock()
