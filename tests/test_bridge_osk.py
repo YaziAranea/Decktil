@@ -23,7 +23,7 @@ class DesktopOskHandoff(unittest.TestCase):
         template = root / "template.vdf"
         self.enterContext(patch.multiple(bridge.mapping, STATE=state, TEMPLATE=template,
                                          KEYBOARD=0x80001234))
-        self.enterContext(patch.object(bridge.mapping, "valid", return_value=False))
+        self.valid = self.enterContext(patch.object(bridge.mapping, "valid", return_value=False))
         self.enterContext(patch.object(bridge.mapping, "steam_pid", return_value=42))
         self.game = self.enterContext(patch.object(bridge.mapping, "running_game", return_value=False))
         self.app = self.enterContext(patch.object(bridge.mapping, "active_app", return_value=769))
@@ -36,7 +36,8 @@ class DesktopOskHandoff(unittest.TestCase):
         a.CodexPanelLimitChanged = Mock()
         a.profile_open_after = 0.0
         a.profile_waiting = False
-        a.preview_released_at = None
+        a.preview_baseline = None
+        a.watch = 0
         a.ready = a.visible = True
         a.locked = a.in_game = False
         a.chord = Mock(last_desktop_osk=10, stage=None, armed=False, stock_open=False, echo_until=0,
@@ -129,14 +130,20 @@ class DesktopOskHandoff(unittest.TestCase):
         rd, wr = os.pipe2(os.O_NONBLOCK)
         self.addCleanup(os.close, rd)
         self.addCleanup(os.close, wr)
-        def report(x=False, *, b=False, guide=False, pad=False):
+        a.fd = rd
+        def report(x=False, *, b=False, guide=False, pad=False, touches=None, clicks=0,
+                   triggers=(0, 0), queued=False):
             data = bytearray(64)
             data[:4] = bytes((1, 0, 9, 64))
             data[8] = (0x40 if x else 0) | (0x20 if b else 0)
             data[9] = 0x20 if guide else 0
-            data[10] = 0x0a if pad else 0
+            if touches is None:
+                touches = clicks = int(pad)
+            data[10] = (touches << 3) | (clicks << 1)
+            struct.pack_into("<HH", data, 44, *triggers)
             os.write(wr, data)
-            a.read_reports(rd, GLib.IO_IN)
+            if not queued:
+                a.read_reports(rd, GLib.IO_IN)
         return report
 
     def test_big_picture_closes_pending_plasma_and_leaves_native_pads(self):
@@ -287,6 +294,7 @@ class DesktopOskHandoff(unittest.TestCase):
         a.chord.stock_open = False
         a.poll_desktop_actions()
         self.assertEqual(start.call_args.args[0][-2:], ["enter-after-osk", "10.04"])
+        self.valid.return_value = True
         timeout.call_args.args[1]()
         self.assertTrue(a.can_route())
 
@@ -354,6 +362,7 @@ class DesktopOskHandoff(unittest.TestCase):
         self.assertEqual(a.Frame.call_args.args[:9], (4000, -800, -4000, 900, 3, 0, 0, 0, 0))
         self.assertFalse(a.recent_frames)
         serial = a.Frame.call_args.args[9]
+        self.valid.return_value = True
         timeout.call_args.args[1]()
         self.assertTrue(a.ready)
         self.assertFalse(a.profile_waiting)
@@ -375,6 +384,7 @@ class DesktopOskHandoff(unittest.TestCase):
         job = start.return_value
         job.poll.return_value = job.returncode = 0
         job.communicate.return_value = (None, "")
+        self.valid.return_value = True
         for held, age, presses in ((False, .004, [1]), (True, .004, []), (False, .10, [])):
             with self.subTest(held=held, age=age):
                 a.stop_input()
@@ -390,6 +400,108 @@ class DesktopOskHandoff(unittest.TestCase):
                 report(pad=True)
                 report()
                 self.assertEqual([c.args[5] for c in a.Frame.call_args_list if c.args[5]], presses)
+
+    def start_enter(self):
+        a = self.adapter
+        a.stop_input()
+        a.job, a.panel_epoch, a.retry, a.enter_error = None, 0, 0, ""
+        a.game_running = False
+        self.valid.return_value = True
+        start = self.enterContext(patch.object(bridge.subprocess, "Popen"))
+        timeout = self.enterContext(patch.object(bridge.GLib, "timeout_add"))
+        job = start.return_value
+        job.poll.return_value = job.returncode = 0
+        job.communicate.return_value = (None, "")
+        a.sync_profile()
+        return timeout.call_args.args[1]
+
+    def test_held_trigger_blocks_only_its_side_through_the_first_live_report(self):
+        a = self.adapter
+        report = self.physical_reports()
+        complete = self.start_enter()
+        report(touches=3, triggers=(12000, 0))
+        report(touches=3, triggers=(5500, 0))
+        complete()
+        report(touches=3, clicks=2, triggers=(5500, 0))
+        report(touches=3, clicks=2, triggers=(12000, 0))
+        report(touches=3)
+        report(touches=3, triggers=(12000, 0))
+        self.assertEqual([c.args[5] for c in a.Frame.call_args_list if c.args[5]], [2, 1])
+
+    def test_transient_loss_of_contact_never_repeats_a_held_click(self):
+        a = self.adapter
+        report = self.physical_reports()
+        report()
+        report(pad=True)
+        report(touches=0, clicks=1)
+        report(pad=True)
+        report()
+        report(pad=True)
+        self.assertEqual([c.args[5] for c in a.Frame.call_args_list if c.args[5]], [1, 1])
+
+    def test_hid_reports_already_in_the_pipe_when_enter_completes_are_preview_only(self):
+        a = self.adapter
+        report = self.physical_reports()
+        complete = self.start_enter()
+        a.watch = 1
+        report()
+        report(pad=True, queued=True)
+        report(queued=True)
+        report(pad=True, queued=True)
+        complete()
+        self.assertTrue(a.ready)
+        report(pad=True)
+        report()
+        self.assertFalse(any(c.args[5] for c in a.Frame.call_args_list))
+        report(pad=True)
+        self.assertEqual(a.Frame.call_args.args[5], 1)
+
+    def test_window_change_ends_an_osk_handoff_even_when_the_new_window_can_type(self):
+        a = self.adapter
+        a.validate_profile()
+        self.assertTrue(a.can_route())
+        a.popup_guard = Mock()
+        a.popup_guard.bus.get_name_owner.return_value = ":1.10"
+        a.focus_window = ("one", 32, True)
+        a.FocusWindow("two", 93, False, sender=":1.10")
+        self.assertFalse(a.can_route())
+        self.assertIsNone(a.verified_pin)
+
+    def test_completed_enter_does_not_activate_after_steam_took_the_profile_back(self):
+        a = self.adapter
+        complete = self.start_enter()
+        self.valid.return_value = False
+        complete()
+        self.assertFalse(a.can_route())
+        self.assertTrue(a.profile_waiting)
+        self.assertIsNone(a.verified_pin)
+        a.feedback.begin.assert_not_called()
+
+    def test_completed_enter_cannot_accept_a_malformed_or_stale_pin(self):
+        a = self.adapter
+        for data in ("[]", "{}", '{"pid":42,"index":null}', '{"pid":57,"index":7}'):
+            with self.subTest(data=data):
+                complete = self.start_enter()
+                bridge.mapping.STATE.write_text(data)
+                complete()
+                self.assertFalse(a.can_route())
+                self.assertTrue(a.profile_waiting)
+                self.assertIsNone(a.verified_pin)
+
+    def test_failed_spawn_leaves_the_poll_alive_with_a_retry_deadline(self):
+        a = self.adapter
+        a.stop_input()
+        a.job, a.panel_epoch, a.retry, a.enter_error = None, 0, 0, ""
+        a.game_running = False
+        with patch.object(bridge.subprocess, "Popen", side_effect=OSError("busy")) as start:
+            a.sync_profile()
+            self.assertFalse(a.can_route())
+            self.assertTrue(a.profile_waiting)
+            a.poll_desktop_actions()
+            start.assert_called_once()
+            self.clock.return_value += .25
+            a.poll_desktop_actions()
+            self.assertEqual(start.call_count, 2)
 
     def test_preview_never_routes_when_closing_hidden_locked_in_game_or_displaced(self):
         a = self.adapter
@@ -487,6 +599,7 @@ class DesktopOskHandoff(unittest.TestCase):
         job = start.return_value
         job.poll.return_value = job.returncode = 0
         job.communicate.return_value = (None, "")
+        self.valid.return_value = True
         for cycle in range(3):
             a.sync_profile()
             self.assertEqual(start.call_args.args[0][-1], "leave")

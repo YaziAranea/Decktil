@@ -16,6 +16,38 @@ else:
 
 
 class PredictionCacheTests(unittest.TestCase):
+    def test_worker_recovers_from_transient_read_failure_and_uses_one_snapshot(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            keyboard = reference.load_keyboard(directory)
+            for name in ("DeckPrediction.js", "DeckGrammar.js", "DeckWorker.js"):
+                (root / name).write_bytes(keyboard.DELEGATE.with_name(name).read_bytes())
+            keyboard.DELEGATE = root / "DeckSelector.qml"
+            words = root / "words"
+            words.mkdir()
+            source = words / "en.txt.gz"
+            source.write_bytes(gzip.compress(b"quartz\n"))
+            (words / "en-next.json.gz").write_bytes(gzip.compress(b'{"format":1}'))
+            original = Path.read_bytes
+            reads = []
+
+            def temporary_failure(path):
+                if path == source:
+                    reads.append(path)
+                    if len(reads) != 2:
+                        raise OSError("temporarily unavailable")
+                return original(path)
+
+            with patch.object(Path, "read_bytes", temporary_failure), contextlib.redirect_stderr(io.StringIO()):
+                keyboard.write_worker(root, "en", False)
+                self.assertNotIn("quartz", (root / "DeckData.mjs").read_text())
+                keyboard.write_worker(root, "en", False)
+            self.assertEqual(len(reads), 2)
+            for index in ("DeckData.mjs", "DeckQuick.js"):
+                self.assertIn("quartz", (root / index).read_text())
+            with patch.object(keyboard, "dictionary_text", side_effect=AssertionError("cache missed")):
+                keyboard.write_worker(root, "en", False)
+
     def test_word_list_failure_keeps_keys_usable_and_recovers(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

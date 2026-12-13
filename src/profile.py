@@ -420,23 +420,36 @@ def enter(event_at=None):
     previous = TEMPLATE.read_bytes().decode("utf-8") if TEMPLATE.is_file() else None
     refresh = previous != expected
     replaced = False
+    leased = False
     fd = None
     try:
         if refresh:
             atomic_text(TEMPLATE, expected)
             replaced = True
             fd = watch_refresh()
+        # Parsing and replacing the template can race a Steam restart, a
+        # controller change or a focus switch. Do not claim a new owner's
+        # controls or clear a pre-existing lease if we never sent our URL.
+        if desktop_source() != (index, source) or steam_pid() != pid or running_game():
+            raise RuntimeError("Steam desktop configuration changed during activation")
+        owner = active_app(index)
+        if owner == DESKTOP:
+            # The URL focus log can advance before the controller log.
+            if forced_profile() not in (None, 0, DESKTOP, KEYBOARD):
+                raise RuntimeError("Steam Deck is not using its desktop configuration")
+        elif owner != STEAM_UI or not osk_displaced(index, event_at, pinned):
+            raise RuntimeError("Steam Deck is not using its desktop configuration")
         state = {"index": index, "pid": pid}
         atomic_text(STATE, json.dumps(state))
-        if not activate_keyboard(state, source, event_at, pinned) or not valid(state):
+        leased = True
+        if not activate_keyboard(state, source, event_at, pinned, fd):
             raise RuntimeError("Steam did not activate the Deck keyboard configuration")
-        if fd is not None and not template_was_read(fd):
-            raise RuntimeError("Steam did not reload the updated Deck keyboard configuration")
         if refresh:
             atomic_text(TEMPLATE_DIGEST, hashlib.sha256(expected.encode()).hexdigest())
     except BaseException:
         try:
-            release()
+            if leased:
+                release()
         finally:
             # The next attempt must verify a fresh reload. Restore only the
             # version this attempt wrote, including the previous line endings.
@@ -451,38 +464,101 @@ def enter(event_at=None):
             os.close(fd)
 
 
-def activate_keyboard(state, source, event_at, pinned):
+def verify_activation(state, fd):
+    # Steam queues controller activation and records the chosen layout in
+    # separate logs. Accept a short lag without tearing down a healthy pin.
+    for attempt in range(4):
+        if valid(state) and forced_profile() in (None, 0, KEYBOARD):
+            if fd is None or template_was_read(fd):
+                return True
+            if attempt == 3:
+                raise RuntimeError("Steam did not reload the updated Deck keyboard configuration")
+        elif (attempt == 3 or steam_pid() != state["pid"] or running_game()
+              or active_app(state["index"]) != KEYBOARD):
+            return False
+        time.sleep(.02)
+
+
+def helper_opened_osk(index, before):
+    """Prove a brief helper activation that ended before our first poll."""
+    if before is None:
+        return False
+    # Steam timestamps have one-second precision. An earlier open/close in
+    # that same second must not establish ownership for this request.
+    try:
+        with (ROOT / "logs/controller_ui.txt").open("rb") as stream:
+            now = os.fstat(stream.fileno())
+            size = now.st_size - before.st_size
+            if not os.path.samestat(before, now) or not 0 < size <= 512 * 1024:
+                return False
+            stream.seek(before.st_size)
+            lines = stream.read(size).decode(errors="replace").splitlines()
+    except OSError:
+        return False
+    forced = loaded = opened = False
+    for line in lines:
+        if "OnFocusWindowChanged" in line:
+            match = re.search(r"OnFocusWindowChanged URL Forcing .*?, (?:AppID )?(-?\d+)$", line)
+            forced = bool(match and (int(match[1]) & 0xffffffff) == KEYBOARD)
+            loaded = False
+        config = CONFIG_LOAD.search(line)
+        if config and int(config[2]) == index:
+            local = LOADED.search(line)
+            loaded = bool(forced and int(config[1]) == KEYBOARD and local
+                          and (ROOT / local[3]).resolve() == TEMPLATE.resolve())
+        event = STEAM_OSK.search(line)
+        if event:
+            if event[1] == "1":
+                opened = loaded and (int(event[2]) & 0xffffffff) == KEYBOARD
+            forced = loaded = False
+    return opened
+
+
+def activate_keyboard(state, source, event_at, pinned, fd=None):
     """Retry a request swallowed by Steam's native keyboard once, after it closes."""
     index = state["index"]
     # A desktop request can start before the bridge receives the OSK log.
     # This fallback only applies after enter() has verified desktop ownership.
-    observed = time.monotonic() if event_at is None else event_at
+    started = time.monotonic()
+    observed = started if event_at is None else event_at
+    try:
+        before = (ROOT / "logs/controller_ui.txt").stat() if not pinned else None
+    except OSError:
+        before = None
     force(KEYBOARD)
     # Keep the usual 1.6 s for slow activations, including a late OSK that
     # takes ownership after the first request started from Desktop.
-    deadline = time.monotonic() + 1.6
+    deadline = started + 1.6
+    retried = False
     for _ in range(20):
-        if wait_for(index, KEYBOARD, .08):
-            return True
-        current = active_app(index)
+        remaining = deadline - time.monotonic()
+        queued = remaining > 0 and wait_for(index, KEYBOARD, min(.24 if retried else .08, remaining))
+        current = KEYBOARD if queued else active_app(index)
         if current == KEYBOARD:
-            return True
-        if time.monotonic() >= deadline:
+            if verify_activation(state, fd):
+                return True
+            # The native keyboard may preempt us between the two log reads.
+            current = active_app(index)
+        if (time.monotonic() >= deadline or current not in (None, DESKTOP, STEAM_UI)
+                or steam_pid() != state["pid"] or running_game()):
             return False
-        if current != STEAM_UI or not osk_displaced(index, observed, pinned):
+        if current != STEAM_UI:
             continue
+        if not osk_displaced(index, observed, pinned) and not (
+                not pinned and helper_opened_osk(index, before) and osk_displaced(index, started, True)):
+            continue
+        if retried:
+            return False
         # The close displaced our request. Revalidate before issuing another
         # URL, without a detour through the mouse profile or another process.
-        if steam_pid() != state["pid"] or running_game() or desktop_source() != (index, source):
+        if desktop_source() != (index, source) or steam_pid() != state["pid"] or running_game():
             return False
         if active_app(index) != STEAM_UI:
             continue
-        force(KEYBOARD)
-        if wait_for(index, KEYBOARD, .24):
-            return True
-        if active_app(index) == STEAM_UI and osk_displaced(index, observed, pinned):
+        if time.monotonic() >= deadline:
             return False
-        return wait_for(index, KEYBOARD, max(0, deadline - time.monotonic()))
+        force(KEYBOARD)
+        retried = True
     return False
 
 

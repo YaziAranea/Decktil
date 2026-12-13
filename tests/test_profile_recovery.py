@@ -67,8 +67,8 @@ class TemplateMigration(unittest.TestCase):
                 self.assertEqual(template.read_text(), expected)  # Steam reads the refreshed inode.
                 selected = app
 
-            with patch.multiple(profile, KEYBOARD=keyboard, TEMPLATE=template, TEMPLATE_DIGEST=digest,
-                                STATE=root / "lease"), \
+            with patch.multiple(profile, ROOT=root, KEYBOARD=keyboard, TEMPLATE=template,
+                                TEMPLATE_DIGEST=digest, STATE=root / "lease"), \
                     patch.object(profile, "steam_pid", return_value=1), \
                     patch.object(profile, "running_game", return_value=False), \
                     patch.object(profile, "active_app", side_effect=lambda _: selected), \
@@ -130,6 +130,89 @@ class MultiControllerHistory(unittest.TestCase):
                 profile.desktop_source(2)
 
 
+class TransientHelper(unittest.TestCase):
+    """Feed both real Steam log parsers from a private, deterministic timeline."""
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (self.root / "logs").mkdir()
+        self.ui = self.root / "logs/controller_ui.txt"
+        self.controller = self.root / "logs/controller.txt"
+        self.enterContext(patch.multiple(profile, ROOT=self.root, KEYBOARD=0x80001234,
+                                         STATE=self.root / "state", TEMPLATE=self.root / "helper.vdf"))
+        self.enterContext(patch.object(profile, "steam_pid", return_value=99))
+        self.enterContext(patch.object(profile, "steam_start", return_value="2026-01-01 00:00:00"))
+        self.enterContext(patch.object(profile, "running_game", return_value=False))
+        self.enterContext(patch.object(profile, "inherited_template", return_value="layout"))
+        self.enterContext(patch.object(profile.subprocess, "run", return_value=SimpleNamespace(stdout="(null)")))
+        self.enterContext(patch.object(profile.time, "strftime", return_value="2026-01-01 00:00:00"))
+        self.now = 10.
+        self.enterContext(patch.object(profile.time, "monotonic", side_effect=lambda: self.now))
+        self.enterContext(patch.object(profile.time, "sleep", side_effect=self.advance))
+        profile.TEMPLATE.write_text("layout")
+        self.log(f"Loaded Config for Local Selection Path for App ID {profile.DESKTOP}, Controller 2: controller_base/desktop_neptune.vdf")
+        self.select(profile.DESKTOP)
+
+    def advance(self, seconds):
+        self.now += seconds
+
+    def log(self, line, path=None):
+        with (path or self.ui).open("a") as stream:
+            print("[2026-01-01 00:00:01]", line, file=stream)
+
+    def select(self, app):
+        self.log(f"Queueing activation for controller: 2 app: {app}", self.controller)
+
+    def pin(self, controller=2, template="helper.vdf"):
+        self.log(f"OnFocusWindowChanged URL Forcing to window type: k_EWindowTypeGame, {profile.KEYBOARD}")
+        self.log(f"Loaded Config for Local Selection Path for App ID {profile.KEYBOARD}, Controller {controller}: {template}")
+        self.select(profile.KEYBOARD)
+
+    def stock(self):
+        self.log(f"Set OSK active 1 and appid {profile.KEYBOARD}")
+        self.log("OnFocusWindowChanged On Screen Keyboard Forcing to window type: KB ActionSet, AppID 769")
+        self.log("Loaded Config for Last Resort Path for App ID 769, Controller 2: basicui_neptune.vdf")
+        self.select(profile.STEAM_UI)
+        self.log("Set OSK active 0 and appid 769")
+        self.log("OnFocusWindowChanged URL Forcing to window type: k_EWindowTypeGame, 769")
+
+    def test_helper_takes_focus_then_stock_osk_preempts_the_first_poll(self):
+        def force(app):
+            self.assertEqual(app, profile.KEYBOARD)
+            self.pin()
+            if send.call_count == 1:
+                self.stock()
+        with patch.object(profile, "force", side_effect=force) as send:
+            profile.enter()
+        self.assertEqual(send.call_count, 2)
+        self.assertLess(self.now, 10.2)
+        self.assertTrue(profile.valid(json.loads(profile.STATE.read_text())))
+
+    def test_unrelated_or_old_helper_never_permits_a_second_request(self):
+        for event in ("old", "other controller", "wrong path", "focus change", "rotated"):
+            with self.subTest(event=event):
+                self.pin()
+                def force(app):
+                    if event != "old":
+                        if event == "rotated":
+                            self.ui.rename(self.ui.with_suffix(".previous.txt"))
+                        self.pin(3 if event == "other controller" else 2,
+                                 "other.vdf" if event == "wrong path" else "helper.vdf")
+                    if event == "focus change":
+                        self.log("OnFocusWindowChanged to window type: k_EWindowTypeGamepadUI, AppID 769")
+                    self.stock()
+                with patch.object(profile, "force", side_effect=force) as send:
+                    state = {"pid": 99, "index": 2}
+                    self.assertFalse(profile.activate_keyboard(state, profile.desktop_source()[1], None, False))
+                    send.assert_called_once_with(profile.KEYBOARD)
+
+    def test_wrong_template_never_uses_the_full_activation_timeout(self):
+        with patch.object(profile, "force", side_effect=lambda app: self.pin(template="other.vdf")) as send:
+            state = {"pid": 99, "index": 2}
+            self.assertFalse(profile.activate_keyboard(state, profile.desktop_source()[1], None, False))
+        send.assert_called_once_with(profile.KEYBOARD)
+        self.assertLess(self.now, 10.1)
+
+
 class ProfileRecovery(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -138,7 +221,8 @@ class ProfileRecovery(unittest.TestCase):
         self.template = self.root / "generated.vdf"
         self.template.write_text("layout")
         self.state = self.root / "state"
-        self.enterContext(patch.multiple(profile, KEYBOARD=0x80001234, STATE=self.state, TEMPLATE=self.template))
+        self.enterContext(patch.multiple(profile, ROOT=self.root, KEYBOARD=0x80001234,
+                                         STATE=self.state, TEMPLATE=self.template))
         self.enterContext(patch.object(profile.time, "monotonic", return_value=10.0))
         self.enterContext(patch.object(profile.time, "strftime", return_value="2026-01-01 00:00:00"))
         self.enterContext(patch.object(profile, "steam_pid", return_value=99))
@@ -171,6 +255,62 @@ class ProfileRecovery(unittest.TestCase):
         self.assertEqual(self.template.read_bytes(), b"invalid UTF-8 \xff")
         self.force.assert_not_called()
 
+    def test_owner_change_during_template_refresh_never_sends_a_url_or_clears_a_lease(self):
+        original = b"previous layout\r\n"
+        self.template.write_bytes(original)
+        previous = json.dumps({"pid": 99, "index": 2})
+        self.state.write_text(previous)
+        for change in ("game", "pid", "controller", "app", "url"):
+            with self.subTest(change=change), \
+                    patch.object(profile, "active_app", return_value=profile.DESKTOP) as owner, \
+                    patch.object(profile, "steam_pid", return_value=99) as pid, \
+                    patch.object(profile, "running_game", return_value=False) as game, \
+                    patch.object(profile, "desktop_source", return_value=(2, self.root / "desktop.vdf")) as source, \
+                    patch.object(profile, "forced_profile", return_value=None) as url:
+                def refresh(path):
+                    self.assertEqual(path, self.root / "desktop.vdf")
+                    if change == "game":
+                        game.return_value = True
+                    elif change == "pid":
+                        pid.return_value = 123
+                    elif change == "controller":
+                        source.return_value = (3, path)
+                    elif change == "app":
+                        owner.return_value = 42
+                    else:
+                        url.return_value = 42
+                    return "updated"
+                with patch.object(profile, "inherited_template", side_effect=refresh), \
+                        self.assertRaisesRegex(RuntimeError, "desktop configuration"):
+                    profile.enter()
+                self.force.assert_not_called()
+                self.assertEqual(self.template.read_bytes(), original)
+                self.assertEqual(self.state.read_text(), previous)
+
+    def test_controller_log_can_lead_template_selection_without_a_second_pin(self):
+        with patch.object(profile, "active_app", return_value=profile.DESKTOP) as active, \
+                patch.object(profile.time, "sleep") as sleep:
+            self.force.side_effect = lambda app: setattr(active, "return_value", app)
+            self.selected.side_effect = [None, self.template]
+            profile.enter()
+        self.force.assert_called_once_with(profile.KEYBOARD)
+        self.assertTrue(self.state.is_file())
+        sleep.assert_called_once_with(.02)
+
+    def test_missing_template_confirmation_rolls_back_and_never_enables_input(self):
+        self.template.write_bytes(b"old layout\r\n")
+        with patch.object(profile, "active_app", return_value=profile.DESKTOP) as active, \
+                patch.object(profile, "template_was_read", return_value=False), \
+                patch.object(profile, "forced_profile", return_value=profile.KEYBOARD), \
+                patch.object(profile.time, "sleep") as sleep:
+            self.force.side_effect = lambda app: setattr(active, "return_value", app or profile.DESKTOP)
+            with self.assertRaisesRegex(RuntimeError, "did not reload"):
+                profile.enter()
+        self.assertEqual(sleep.call_count, 3)
+        self.assertEqual(self.force.call_args_list, [call(profile.KEYBOARD), call(0)])
+        self.assertFalse(self.state.exists())
+        self.assertEqual(self.template.read_bytes(), b"old layout\r\n")
+
     def test_failed_activation_restores_previous_template_and_digest_for_retry(self):
         previous = b'"previous"\r\n'
         self.template.write_bytes(previous)
@@ -201,8 +341,10 @@ class ProfileRecovery(unittest.TestCase):
                 else:
                     self.state.unlink(missing_ok=True)
                 origin = profile.KEYBOARD if owned else profile.DESKTOP
-                active = [769,769,profile.KEYBOARD,profile.KEYBOARD] if owned else [769,profile.KEYBOARD,profile.KEYBOARD]
-                with patch.object(profile,"recent_log",side_effect=lambda _: self.log(origin)), patch.object(profile,"active_app",side_effect=active):
+                with patch.object(profile, "recent_log", side_effect=lambda _: self.log(origin)), \
+                        patch.object(profile, "forced_profile", return_value=profile.KEYBOARD), \
+                        patch.object(profile, "active_app", return_value=profile.STEAM_UI) as active:
+                    self.force.side_effect = lambda app: setattr(active, "return_value", app)
                     profile.enter(9.5)
                 self.force.assert_called_once_with(profile.KEYBOARD)
                 self.force.reset_mock()
@@ -239,6 +381,7 @@ class ProfileRecovery(unittest.TestCase):
             return False
         self.force.side_effect = force
         with patch.object(profile, "recent_log", side_effect=logs), \
+                patch.object(profile, "forced_profile", side_effect=lambda: current), \
                 patch.object(profile, "active_app", side_effect=lambda _: current), \
                 patch.object(profile, "wait_for", side_effect=wait) as wait_for:
             profile.enter()
@@ -269,10 +412,16 @@ class ProfileRecovery(unittest.TestCase):
                 self.force.assert_called_once_with(profile.KEYBOARD)
 
     def test_osk_already_released_keeps_remaining_activation_budget(self):
+        def advance(index, app, timeout):
+            if active.return_value == profile.STEAM_UI:
+                active.return_value = profile.DESKTOP
+                return False
+            active.return_value = app
+            return True
         with patch.object(profile, "recent_log", side_effect=lambda _: self.log(profile.DESKTOP)), \
-                patch.object(profile, "active_app", side_effect=[profile.STEAM_UI, profile.DESKTOP,
-                                                               profile.KEYBOARD]), \
-                patch.object(profile, "wait_for", side_effect=[False, True]) as wait:
+                patch.object(profile, "forced_profile", side_effect=lambda: active.return_value), \
+                patch.object(profile, "active_app", return_value=profile.STEAM_UI) as active, \
+                patch.object(profile, "wait_for", side_effect=advance) as wait:
             profile.enter(9.5)
         self.assertEqual(wait.call_args_list, [call(2, profile.KEYBOARD, .08)] * 2)
         self.force.assert_called_once_with(profile.KEYBOARD)

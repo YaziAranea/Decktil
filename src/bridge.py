@@ -110,7 +110,7 @@ class Bridge(dbus.service.Object):
         self.retry = 0.0
         self.profile_open_after = 0.0
         self.profile_waiting = False
-        self.preview_released_at = None
+        self.preview_baseline = None
         self.next_mouse_check = 0.0
         self.enter_error = ""
         self.last_frame = None
@@ -230,7 +230,12 @@ class Bridge(dbus.service.Object):
             self.paste_focus_epoch += 1
             self.focus_window = window
             self.update_codex_panel_limit(0)
-            self.cancel_erase()
+            self.preview_baseline = None
+            if not self.ready and self.verified_pin is not None:
+                # A temporary route through Steam's OSK belongs to one editor.
+                self.stop_input()
+            else:
+                self.cancel_erase()
 
     @dbus.service.signal(INTERFACE, signature="")
     def CodexPanelLimitChanged(self):
@@ -317,7 +322,7 @@ class Bridge(dbus.service.Object):
         if self.last_frame is not None:
             self.Frame(0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
         self.last_frame = self.last_down = None
-        self.preview_released_at = None
+        self.preview_baseline = None
         self.recent_frames.clear()
         self.force_samples = [None, None]
         for timer in self.click_timers:
@@ -373,6 +378,7 @@ class Bridge(dbus.service.Object):
 
     def editor_changed(self):
         self.paste_focus_epoch += 1
+        self.preview_baseline = None
         if self.visible and not self.recovery_editor():
             self.PersonalChanged()
             self.cancel_erase()
@@ -437,16 +443,20 @@ class Bridge(dbus.service.Object):
                 # over. Show fresh contacts immediately, but never queue a
                 # click or release a gesture from an earlier verified pin.
                 preview = (not route_pads and time.monotonic() >= self.desktop_erase_until)
+                if not preview:
+                    self.preview_baseline = None
                 if not self.visible or closing or preview:
                     self.cancel_erase()
                     self.last_down = None
                     if not self.visible or closing or not self.profile_waiting or self.verified_pin is not None:
-                        self.preview_released_at = None
+                        self.preview_baseline = None
                         continue
-                    # A recent all-up report can establish a baseline for the
-                    # first live edge. Never store or replay an unverified tap.
-                    held = (report[10] & 6) or trigger_mask(report, 3)
-                    self.preview_released_at = None if held else time.monotonic()
+                    # Each side can establish its own release baseline. A
+                    # previous down bit only suppresses a held control until
+                    # release, never generates a click or starts a hold.
+                    triggers = trigger_mask(report, 3)
+                    held = ((report[10] >> 1) & 3) | triggers
+                    self.preview_baseline = (time.monotonic(), held, triggers)
                 touches = ((report[10] >> 3) & 3) if route_pads or preview else 0
                 if preview and not touches and (self.last_frame is None or not self.last_frame[4]):
                     continue
@@ -456,7 +466,9 @@ class Bridge(dbus.service.Object):
                 self.held_triggers = trigger_mask(report, prior_triggers) if route_pads else 0
                 # A trigger and a pad click share one press cycle per side;
                 # only the actual trigger state controls its analog hysteresis.
-                down = self.last_down = self.held_triggers | (clicks & touches)
+                # Losing capacitive contact for one report is not a release
+                # of a physical click. Only a touched pad can select a key.
+                down = self.last_down = self.held_triggers | clicks
                 press = (down & ~previous) & touches if previous is not None else 0
                 if x_down and not guide_down and not preview:
                     if erase_edge and self.recovery_editor():
@@ -557,6 +569,21 @@ class Bridge(dbus.service.Object):
             self.chord.reconcile(self.visible)
         self.sync_profile()
 
+    def _read_pin(self):
+        pin = json.loads(mapping.STATE.read_text())
+        if (not isinstance(pin, dict) or type(pin.get("pid")) is not int
+                or pin["pid"] != self.steam_pid or type(pin.get("index")) is not int
+                or pin["index"] < 0):
+            raise ValueError("Invalid Steam controller profile state")
+        return pin
+
+    def _enter_result(self, error, after_osk):
+        if error and error != self.enter_error:
+            log.info("%s", error)
+        delay = .12 if not self.enter_error or after_osk else 1
+        self.retry = time.monotonic() + delay if error else 0.0
+        self.enter_error = error
+
     def sync_profile(self):
         wanted = self.visible and self.fd is not None and not self.locked and not self.in_game
         # Keep the 45 ms poll active through the retry deadline. Otherwise
@@ -591,47 +618,74 @@ class Bridge(dbus.service.Object):
             action = ["leave"]
         else:
             return
-        p = subprocess.Popen([sys.executable, mapping.__file__, *action],
-                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        entering = action[0].startswith("enter")
+        try:
+            p = subprocess.Popen([sys.executable, mapping.__file__, *action],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, errors="replace")
+        except OSError as error:
+            # An uncaught exception drops the GLib poll source permanently.
+            if entering:
+                self._enter_result(str(error), action[0] == "enter-after-osk")
+            else:
+                log.warning("Steam profile release could not start: %s", error)
+            return
         self.job = p
         epoch = self.panel_epoch
         def complete():
             if p.poll() is None:
                 return GLib.SOURCE_CONTINUE
             error = p.communicate()[1].strip()
+            if p.returncode and not error:
+                error = f"Steam profile helper exited with status {p.returncode}"
+            # GLib can dispatch this timer before the HID watch in the same
+            # iteration. Consume already queued reports under the old routing
+            # policy, so even a complete tap cannot leak across acquisition.
+            if (entering and not p.returncode and self.watch and self.fd is not None
+                    and self.panel_epoch == epoch and self.visible and not self.can_route()):
+                watch = self.watch
+                if self.read_reports(self.fd, GLib.IO_IN) == GLib.SOURCE_REMOVE:
+                    GLib.source_remove(watch)
             self.job = None
-            if action[0].startswith("enter"):
+            if entering:
                 continuing = self.can_route()
-                self.ready = (p.returncode == 0 and self.visible and not self.locked and not self.in_game
-                              and self.panel_epoch == epoch)
-                if self.ready:
+                pin = None
+                if (p.returncode == 0 and self.visible and not self.locked and not self.in_game
+                        and self.fd is not None and self.panel_epoch == epoch and not self.chord.dismiss_b_held):
                     try:
-                        self.verified_pin = json.loads(mapping.STATE.read_text())
-                    except (OSError, ValueError):
+                        # The worker verified the layout before exiting. Steam
+                        # can select another profile before this callback runs.
+                        current = self._read_pin()
+                        if (self.verified_pin is None or current == self.verified_pin) and mapping.valid(current):
+                            pin = current
+                    except (OSError, ValueError, RuntimeError):
+                        pass
+                    if pin is None:
+                        error = "Steam profile changed before keyboard input was ready"
                         self.stop_input()
+                self.ready = pin is not None
+                if self.ready:
+                    self.verified_pin = pin
                     self.route_until = 0.0
-                first_failure = not self.enter_error
-                if error and error != self.enter_error:
-                    log.info("%s", error)
                 if self.panel_epoch == epoch:
                     self.profile_waiting = self.visible and not self.ready and not self.locked and not self.in_game
-                    self.enter_error = error
-                    retry_delay = .12 if first_failure or action[0] == "enter-after-osk" else 1
-                    self.retry = time.monotonic() + retry_delay if error else 0.0
+                    self._enter_result(error, action[0] == "enter-after-osk")
                 if self.ready and not continuing:
                     now = time.monotonic()
-                    released = self.preview_released_at
-                    self.preview_released_at = None
-                    self.last_down = 0 if released is not None and 0 <= now - released <= PREVIEW_RELEASE_SECONDS else None
-                    self.last_frame = None
+                    baseline, self.preview_baseline = self.preview_baseline, None
+                    self.last_down = self.last_frame = None
+                    self.held_triggers = self.preloaded = 0
+                    if baseline and 0 <= now - baseline[0] <= PREVIEW_RELEASE_SECONDS:
+                        self.last_down, self.held_triggers = baseline[1:]
                     self.feedback.begin()
                     opened = self.profile_open_after - PROFILE_SETTLE_SECONDS
                     log.info("Deck input active for Plasma Keyboard (%.0f ms after show)", (now - opened) * 1000)
+            elif error:
+                log.warning("Steam profile release failed: %s", error)
             # Attach, detach, or a quick hide/show can overtake a Steam
             # profile operation. Apply the latest request on completion.
             # An enter that failed can still have selected its helper before
             # losing the panel; don't wait for the next maintenance tick.
-            if (p.returncode == 0 or action[0].startswith("enter")) and (
+            if (p.returncode == 0 or entering) and (
                     self.panel_epoch != epoch or not self.visible or self.locked):
                 self.sync_profile()
             return GLib.SOURCE_REMOVE
@@ -661,7 +715,7 @@ class Bridge(dbus.service.Object):
         if not (self.ready or self.verified_pin):
             return
         try:
-            pin = json.loads(mapping.STATE.read_text())
+            pin = self._read_pin()
             if mapping.valid(pin):
                 if self.verified_pin is not None and self.verified_pin != pin:
                     self.stop_input()

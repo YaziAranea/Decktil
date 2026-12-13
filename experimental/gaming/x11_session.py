@@ -41,6 +41,7 @@ if __name__ == "__main__":
     sys.modules["profile"] = profile
 
 from controller import deck_device, valid_report
+from bridge import PREVIEW_RELEASE_SECONDS
 from session import HID_SILENCE_SECONDS, Pilot
 from chord import SteamChord, _steam_keyboard
 import profile as mapping
@@ -255,6 +256,7 @@ class Desktop(Pilot):
         super().event(message, now)
 
     def tick(self, now):
+        started = time.monotonic()
         keys = self.keys
         keys.poll_desktop_actions(self.ready and self.last_report is not None)
         self.focus.client_ui = keys.client_ui
@@ -296,6 +298,15 @@ class Desktop(Pilot):
                 self.send({"op": "frame", "values": [0] * 10})
                 self.update_words(None)
             return
+        if not self.pinned and self.visible:
+            # An interrupted panel stays mapped, so there is no new 'shown'
+            # acknowledgment to prime the first edge. Only use a fresh sample
+            # as a baseline. Never send the pre-acquisition frame to the panel.
+            self.frames.reset()
+            acquired = now + (time.monotonic() - started)
+            if (self.last_report is not None and self.last_report_at is not None
+                    and 0 <= acquired - self.last_report_at <= PREVIEW_RELEASE_SECONDS):
+                self.frames.feed(self.last_report, acquired)
         self.pinned = True
         if self.sink is None:
             self.sink = self.output(self.target)

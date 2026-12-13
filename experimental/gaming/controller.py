@@ -97,7 +97,9 @@ class DeckFrames:
 
     def reset(self):
         self.down = None
-        self.triggers = 0
+        # Initialize both triggers at the release threshold for the baseline
+        # report. A partial squeeze across a handoff must not rearm a trigger.
+        self.triggers = 3
         self.pressure = (PadPressure(), PadPressure())
         self.last = None
         self.sent = 0.0

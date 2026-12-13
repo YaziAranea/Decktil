@@ -54,6 +54,36 @@ class ManualTests(unittest.TestCase):
         self.assertIsNone(p.target)
         self.assertEqual(self.sent[-1], {'op':'hide'})
 
+    def test_trigger_must_fully_release_after_native_keyboard_interruption(self):
+        p = self.manual
+        p.event({'op': 'ready', 'xid': 52}, 0)
+        self.assertTrue(p.open_for(407, .2))
+        p.report(report(touch=3), .23)
+        p.event({'op': 'shown', 'token': p.token}, .24)
+        p.report(report(touch=3, triggers=(11500, 0)), .25)
+        self.assertEqual(self.sent[-1]['values'][5:7], (1, 1))
+        p.pause_for_native(.26)
+        p.report(report(touch=3, triggers=(5600, 0)), .265)
+        p.resume_editor(.27)
+        p.report(report(touch=3, triggers=(11000, 0), click=2), .274)
+        self.assertEqual(self.sent[-1]['values'][5:7], (2, 3))
+        p.report(report(touch=3, triggers=(4100, 0)), .28)
+        p.report(report(touch=3, triggers=(11000, 0)), .285)
+        self.assertEqual(self.sent[-1]['values'][5:7], (1, 1))
+
+    def test_show_with_partial_trigger_still_accepts_fresh_press_on_other_side(self):
+        p = self.manual
+        p.event({'op': 'ready', 'xid': 52}, 0)
+        self.assertTrue(p.open_for(407, .2))
+        p.report(report(touch=3, triggers=(0, 12000)), .23)
+        p.report(report(touch=3, triggers=(0, 4200)), .234)
+        p.event({'op': 'shown', 'token': p.token}, .24)
+        p.report(report(touch=3, triggers=(8200, 11000)), .244)
+        self.assertEqual(self.sent[-1]['values'][5:7], (1, 3))
+        p.report(report(touch=3, triggers=(0, 4199)), .25)
+        p.report(report(touch=3, triggers=(0, 8200)), .254)
+        self.assertEqual(self.sent[-1]['values'][5:7], (2, 2))
+
     def test_mapping_timeout_releases_pending_cover_and_allows_next_open(self):
         from evdev_output import _verify_codes
         layout = Mock()

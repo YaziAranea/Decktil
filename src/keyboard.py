@@ -147,9 +147,11 @@ def add_paste_key(content, indent, name):
     return hide.sub(lambda m: m[1] + paste + "\n" + m[0], content)
 
 
-def dictionary_text(path):
+def dictionary_text(path, archive):
+    if archive is None:
+        return ""
     try:
-        return gzip.decompress(path.read_bytes()).decode("utf-8")
+        return gzip.decompress(archive).decode("utf-8")
     except (OSError, EOFError, UnicodeError, zlib.error) as error:
         print(f"Suggestions unavailable for {path.name}: {error}", file=sys.stderr)
         return ""
@@ -173,17 +175,23 @@ def write_worker(dest, code, gaming):
         paths.append(directory / "ru-morph.json.gz")
     data, quick = dest / "DeckData.mjs", dest / "DeckQuick.js"
     digest = hashlib.sha256(json.dumps([code, gaming, FIRST_LETTER_PICKS]).encode())
+    # Hash and decode the same bytes. A replacement or a failed second read
+    # must never cache an empty dictionary under a healthy archive's digest.
+    archives = []
     for path in paths:
         try:
-            digest.update(hashlib.sha256(path.read_bytes()).digest())
-        except OSError:
-            digest.update(b"missing")
-    marker = "// Decktil source v1: " + digest.hexdigest() + "\n"
+            archive = path.read_bytes()
+        except OSError as error:
+            print(f"Suggestions unavailable for {path.name}: {error}", file=sys.stderr)
+            archive = None
+        archives.append((path, archive))
+        digest.update(hashlib.sha256(archive).digest() if archive is not None else b"missing")
+    marker = "// Decktil source v2: " + digest.hexdigest() + "\n"
     if current_index(data, marker) and current_index(quick, ".pragma library\n" + marker):
         return
-    words = dictionary_text(paths[0])
-    phrases = dictionary_text(paths[1])
-    morphology = dictionary_text(paths[2]) if code == "ru" else ""
+    words = dictionary_text(*archives[0])
+    phrases = dictionary_text(*archives[1])
+    morphology = dictionary_text(*archives[2]) if code == "ru" else ""
     # Only data strings enter the generated module, never executable input.
     payload = dict(source=words, phrases=phrases, inflections=morphology,
                    picks=FIRST_LETTER_PICKS, spellCheck=not gaming)

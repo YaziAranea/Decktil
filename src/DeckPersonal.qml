@@ -152,14 +152,6 @@ QtObject {
         watchedService: personal.service
         onRegisteredChanged: personal.reloadSetting()
     }
-    property DBus.SignalWatcher notifications: DBus.SignalWatcher {
-        busType: DBus.BusType.Session
-        service: personal.service
-        path: "/Pads"
-        iface: personal.service
-        function dbusPersonalChanged() { personal.reloadSetting() }
-        function dbusCancelRepeat() { personal.invalidate() }
-    }
     property Timer timeout: Timer {
         id: expiry
         interval: 450

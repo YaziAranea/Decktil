@@ -710,7 +710,8 @@ MANUAL_BASELINES = {
                   "929c810fc4d5d9783f1a84b601a78b79b51ff5ec39038608cee5021d0f696966",
                   "0011fb687fd360bdd33ad6ad0790889befceeba21af8ab7df7c837bb9ed059c6",
                   "4f8c552c2876086b851b9a85d31b73b83a7a6ac34db80f8b1c705d1f58d746e3",
-                  "6c5f21c6d9891896a491e8124d9b20d34428d3abcc6822cb368fcd3e625a4138"},
+                  "6c5f21c6d9891896a491e8124d9b20d34428d3abcc6822cb368fcd3e625a4138",
+                  "520f6ebe46207976b75f2051591ba401d33c88ec29537bf676fb52d1eb1a8004"},
     "chord.py": {"15faef7fe5a065b4258474d7ffd13dc65985f622533bff9e50a1f8268c4f9e71"},
     "field_return.py": {"b67f64ed57287e1ef39edc9c1b1c684917e89a31869b95ca0b308d14c49ca085",
                         "e78858ba9c481c4f5df3bf458bd925e6b6406c265f758dd55fec5bf06f7610ec",
@@ -720,7 +721,8 @@ MANUAL_BASELINES = {
                          "2c17cc46eff4b3dca06c7eae1ef9b9a173014ec2fc88a0ca60ae2a0f8e1dca80",
                          "b346b30d5b11a91aac0284b6d52c3eea1ce90ab3caba1ac51d382f19e7f8e241",
                          "a486bb233c4a0b090829c5d9088299a27077fd85787f00635c9cf513896b3e37",
-                         "52834dd6b3eb198c67d7498168e8ca4cd627dd5935949ec9be0a9a8823792b27"},
+                         "52834dd6b3eb198c67d7498168e8ca4cd627dd5935949ec9be0a9a8823792b27",
+                         "b91588a57bd944eba1e73d5dc29663419a65d885430017a6ec2c4b06b62c9221"},
     "suppress-steam-osk.js": {"a014b5088486c6df9719f3c57d910ec55f28e7bad6afd3ce686852668fb89c03",
                               "3c89b9d680714acdba78c18262b20fbfcf78a83de2fb5a9eba72aacf4ad819b2"},
     "browser-field-return.js": {None, "356ada906b29bdf16ab48322eec199815785c85841fb923bd01b965b6f004140"},
@@ -732,11 +734,13 @@ MANUAL_BASELINES = {
                     "a64b79391cb01087bb28b4d61021a93626df0095e0f409552fadad59d1751eb6",
                     "2ce8338d3cb04a6e2ed5f63d7b62dcfd09ab00d45e28d798e16cb3e59ad43436",
                     "0d35dfb80ff388fdedb76caa71e22de9236a92006e06b5dad10a1a242f4db6b5",
-                    "d7213a1658ad60d55064d772ef90a0dc09a7c443649fe19def05301c8c1667a9"},
+                    "d7213a1658ad60d55064d772ef90a0dc09a7c443649fe19def05301c8c1667a9",
+                    "e15c89077dedb8fd93bc9845bff511f3934bc1aed3fcc7f531bc3c0d0e8ff9b6"},
     "DeckWordRow.qml": {"d0926b54fa704c131e0af4b3fd153fe0f140b5d159d430a56a55592242b93b2e",
                         "0616ee5748b43a52ce69168ce97add0549d2741795c8dcb76ea7769cdb8b8b19",
                         "9e563f18f543511c7fa27a2b58adc853b0d95c6b4a6982bea074d7265feb6500",
-                        "61a573d422dff032fe33faa954f3af2d00fa40be7b56c4cb4deb897d008fd076"},
+                        "61a573d422dff032fe33faa954f3af2d00fa40be7b56c4cb4deb897d008fd076",
+                        "526f582463564181a9f4eb979d4d80d6fd07504b0497db8bdcdbe9c2e06788c8"},
     "DeckPrediction.js": {"2feae45804194b627a509f5e70c4632751b02ebda6992b11a5d8ed5e477d014e",
                           "dc79570e198aab73dbc56549e7d8cb8bf1287cef4dfaa419d2eae7751e8516e7",
                           "53c5d3dba00cb4413a77d21042594454aadb2222662b2e636c1f2f3e9902532b"},
@@ -766,11 +770,13 @@ MANUAL_BASELINES = {
                         "10fb1f1fcbbf65e986888bf226ad474681b12a29c454767e024f1c3e95e1f44b",
                         "79bae882d742bb90efac4316d984a986da6401bae29a4263308defd565eed652",
                         "3f28fab98f2e5fd7a81e00a9625150eb05ad083b3444b0264bcbfd6fd9d58736",
-                        "596672cf7a1c54ed302c70cc0f6a7f60bb7b8abef07878d3343d3e6c24a514a8"},
+                        "596672cf7a1c54ed302c70cc0f6a7f60bb7b8abef07878d3343d3e6c24a514a8",
+                        "7bd38ef6ba0f5db73274f915f159702cdc7a108d3f41caffd14b24855963ac93"},
     "DeckLearning.js": {"f9e0b4fe393be63260ef822c5c2d7f8102e6cae6fc2b46b46e9f0ade9916e5e9",
                         "c69785f8f3991ead65cf531965773988d9b7cd03ab8d9d82efb61dc333290fa6",
                         "c1000b3852672ec8ff04a79feb51b0ea8c640311e6b3e54e38a0941839ffc737"},
-    "DeckPersonal.qml": {"f596ab5aa967de4df1c806c093c42f8455c3c913832f06bfa3023733cab718e5"},
+    "DeckPersonal.qml": {"f596ab5aa967de4df1c806c093c42f8455c3c913832f06bfa3023733cab718e5",
+                         "3c092d849872a5706a5f1b22c2fe6f9bb0fb8e7858b8e86b21c82d12a471d942"},
 }
 OLD_PROFILE_BLOCK = "27441fbd2a7e9d4397b9d1107ba6dc43f059fb967d7daf11b446209cac6ed00b"
 
@@ -791,6 +797,12 @@ PROFILE_ACTIVATION_V0110 = {
 PROFILE_ACTIVATION_V0111 = {
     True: "959b8c5dfb171a7ea6c8bd0bcd1203b345b19d661385adf0dc7f367843c8ccbf",
     False: "07be09f2699f86170f54e69762b6af63f435578c4a2cd1595f8ad718565e4fe0",
+}
+
+
+PROFILE_ACTIVATION_V0111_LOCAL = {
+    True: "18f6e049e792bc05105c36767f4aee74929586fd14a6c4caef982b64ce21906c",
+    False: "782ed75f7c5fe6784a9f8815ca2850cd5e37d7de98ce090ad54c47f2d76b90d5",
 }
 
 
@@ -824,7 +836,8 @@ def upgrade_manual_profile(current, wanted):
         activation = activation.replace(write_digest, b"")
     if previous == activation:
         return current
-    known = (OLD_PROFILE_ACTIVATION, PROFILE_ACTIVATION_V0110, PROFILE_ACTIVATION_V0111)
+    known = (OLD_PROFILE_ACTIVATION, PROFILE_ACTIVATION_V0110, PROFILE_ACTIVATION_V0111,
+             PROFILE_ACTIVATION_V0111_LOCAL)
     if digest(previous) not in {version[managed] for version in known}:
         return None
     return current[:begin] + activation + current[end:]

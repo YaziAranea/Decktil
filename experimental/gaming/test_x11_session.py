@@ -223,6 +223,69 @@ class DesktopTests(unittest.TestCase):
         d.report(report(x=True), self.now + .8)
         self.assertEqual(self.sent[-1]["values"][5:7], (0, 0))
 
+    def test_first_fresh_press_after_profile_recovery_is_delivered_once(self):
+        self.show()
+        d = self.desktop
+        d.profile.sync.side_effect = None
+        for index, packet in enumerate((report(touch=3, click=1, triggers=(0, 12000)),
+                                        report(touch=3, click=2, triggers=(12000, 0)))):
+            now = self.now + 1 + index
+            d.profile.sync.return_value = False
+            d.tick(now)
+            self.assertFalse(d.pinned)
+            self.sent.clear()
+            d.report(packet, now + .08)
+            d.report(report(touch=3), now + .096)
+            d.profile.sync.return_value = True
+            d.tick(now + .1)
+            self.assertTrue(d.visible and d.pinned)
+            self.assertFalse(self.sent)
+            d.report(packet, now + .104)
+            d.report(packet, now + .108)
+            d.report(report(), now + .11)
+            self.assertEqual([msg["values"][5] for msg in self.sent], [3, 0])
+
+    def test_recovery_never_replays_held_or_stale_inputs(self):
+        self.show()
+        d = self.desktop
+        d.profile.sync.side_effect = None
+        pressed = report(touch=3, click=1, triggers=(0, 12000))
+        for index, (last, age, elapsed) in enumerate(((pressed, .004, 0), (report(), .06, 0),
+                                                      (report(), .004, .08), (report(guide=True), .004, 0))):
+            with self.subTest(index=index):
+                now = self.now + index + 1
+                d.profile.sync.return_value = False
+                d.tick(now)
+                self.sent.clear()
+                d.report(last, now + .1 - age)
+                d.profile.sync.return_value = True
+                with patch.object(x11.time, "monotonic", side_effect=[now, now + elapsed]):
+                    d.tick(now + .1)
+                self.assertTrue(d.visible and d.pinned)
+                self.assertFalse(self.sent)
+                d.report(pressed, now + .2)
+                d.report(pressed, now + .21)
+                d.report(report(), now + .22)
+                self.assertFalse(any(msg["values"][5] for msg in self.sent))
+                d.report(pressed, now + .23)
+                self.assertEqual(self.sent[-1]["values"][5:7], (3, 3))
+
+    def test_partially_held_trigger_does_not_retrigger_or_block_other_pad(self):
+        self.show()
+        d = self.desktop
+        d.report(report(touch=3, triggers=(11500, 0)), self.now + .5)
+        d.profile.sync.side_effect = None
+        d.profile.sync.return_value = False
+        d.tick(self.now + .54)
+        d.report(report(touch=3, triggers=(5600, 0)), self.now + .596)
+        d.profile.sync.return_value = True
+        d.tick(self.now + .6)
+        d.report(report(touch=3, click=2, triggers=(11000, 0)), self.now + .604)
+        self.assertEqual(self.sent[-1]["values"][5:7], (2, 3))
+        d.report(report(touch=3), self.now + .612)
+        d.report(report(touch=3, triggers=(11000, 0)), self.now + .62)
+        self.assertEqual(self.sent[-1]["values"][5:7], (1, 1))
+
     def test_reject_stale_event_and_other_window(self):
         self.show()
         d = self.desktop

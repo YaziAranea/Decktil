@@ -43,13 +43,6 @@ QtObject {
         watchedService: skin.profileService
         onRegisteredChanged: skin.refreshPanelLimit()
     }
-    property DBus.SignalWatcher geometryNotifications: DBus.SignalWatcher {
-        busType: DBus.BusType.Session
-        service: skin.profileService
-        path: "/Pads"
-        iface: skin.profileService
-        function dbusCodexPanelLimitChanged() { skin.refreshPanelLimit() }
-    }
     property Binding compactDesignWidth: Binding {
         target: skin.breeze; property: "keyboardDesignWidth"; when: skin.compactPanel
         // Qt computes rendered height from designWidth. Unlike maxHeight,

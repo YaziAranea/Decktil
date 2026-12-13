@@ -27,6 +27,8 @@ QtObject {
     readonly property int eraseButton: 16
     readonly property real pasteKeyWidth: Math.min(layout.width * 0.4, Math.max(100, layout.width * 0.105))
     signal aboutToPaste()
+    signal personalChanged()
+    signal repeatCancelled()
 
     function keyAt(item, x, y, includeDisabled = false) {
         for (let child of item.children) {
@@ -445,16 +447,28 @@ QtObject {
             startErase(eraseButton, Number(serial))
     }
 
+    // Plasma's SignalWatcher subscribes to the whole interface. Dispatch its
+    // low-rate notifications here so the palette and word row do not receive
+    // (and log an unhandled signal for) every high-rate trackpad frame.
     property DBus.SignalWatcher input: DBus.SignalWatcher {
         busType: DBus.BusType.Session
         service: selector.gamePanel ? "local.deck.DecktilGaming" : "local.deck.PlasmaKeyboard"
         path: "/Pads"
         iface: "local.deck.PlasmaKeyboard"
+        function dbusCodexPanelLimitChanged() {
+            if (!selector.gamePanel && selector.padPalette)
+                Qt.callLater(selector.padPalette.refreshPanelLimit)
+        }
+        function dbusPersonalChanged() {
+            if (!selector.gamePanel)
+                selector.personalChanged()
+        }
         function dbusCancelRepeat() {
             if (!selector.gamePanel) {
                 selector.stopErase()
                 selector.cancelEmptyCheck()
                 selector.cancelHolds()
+                selector.repeatCancelled()
             }
         }
         function dbusFrame(lx, ly, rx, ry, touches, pressed, held, leftForce, rightForce, serial) {
