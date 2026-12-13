@@ -153,7 +153,7 @@ COPY = {
                                     "Decktil did not receive input after the restart. Check whether the trackpads respond."),
     "personal": ("Личный словарь", "Personal dictionary"),
     "appearance": ("Оформление", "Appearance"),
-    "appearance_detail": ("Темы и цвета клавиш", "Themes and key colors"),
+    "appearance_detail": ("Темы, клавиши и трекпады", "Themes, keys and trackpads"),
     "chrome": ("Автооткрытие в Chrome", "Reopen in Chrome"),
     "chrome_off": ("Выключено", "Off"),
     "chrome_on": ("Включено", "On"),
@@ -297,6 +297,9 @@ class KeyboardWindow(Gtk.ApplicationWindow):
         self.wizard_height = min(615, area.height - 100) if area and area.height >= 370 else 615
         self.set_default_size(width, min(480, self.wizard_height))
         self.height_before_setup = None
+        self.studio_width = min(860, area.width - 44) if area and area.width >= 400 else 860
+        self.studio_height = min(568, area.height - 100) if area and area.height >= 370 else 568
+        self.width_before_studio = None
         self.showing_setup = False
         self.set_icon_name("input-keyboard")
         self.get_style_context().add_class("deck-manager")
@@ -346,6 +349,7 @@ class KeyboardWindow(Gtk.ApplicationWindow):
     def navigate(self, page):
         if page == "appearance" and self.page != page:
             from src import appearance
+            self.studio_session = {}
             self.appearance_draft = appearance.load()
             self.appearance_custom = appearance.load_custom() or {}
         self.page = page
@@ -488,7 +492,18 @@ class KeyboardWindow(Gtk.ApplicationWindow):
         showing_setup = self.page != "choose"
         if showing_setup != self.showing_setup and not self.is_maximized():
             width, height = self.get_size()
-            if showing_setup and height < self.wizard_height:
+            if self.page == "appearance":
+                self.width_before_studio = width
+                self.height_before_setup = height
+                self.resize(max(width, self.studio_width), max(height, self.studio_height))
+            elif self.width_before_studio is not None:
+                if abs(width - self.studio_width) < 10:
+                    width = self.width_before_studio
+                if abs(height - self.studio_height) < 10:
+                    height = self.height_before_setup
+                self.resize(width, height)
+                self.width_before_studio = self.height_before_setup = None
+            elif showing_setup and height < self.wizard_height:
                 self.height_before_setup = height
                 self.resize(width, self.wizard_height)
             elif not showing_setup and self.height_before_setup is not None:
@@ -499,7 +514,8 @@ class KeyboardWindow(Gtk.ApplicationWindow):
         if self.page == "appearance":
             from appearance_page import AppearancePage
             self.body.add(AppearancePage(self.lang, self.appearance_draft, self.appearance_custom,
-                                         lambda: self.navigate("choose"), number_row=layout_draft))
+                                         lambda: self.navigate("choose"), number_row=layout_draft,
+                                         session=self.studio_session))
             self.body.show_all()
             return
         heading = Gtk.Box(spacing=8)

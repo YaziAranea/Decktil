@@ -84,6 +84,9 @@ Window {
             const correct = skin.palette === firstPalette && skin.palette.horizontal && String(skin.palette.backgroundEnd) === "#432138"
                 && String(skin.palette.keyStart) === "#195858" && String(skin.textColor) === "#f9ffff"
                 && String(skin.accentColor) === "#ffdb60" && String(skin.accentTextColor) === "#000000"
+                && skin.palette.radius === 14 && skin.palette.depth === 25
+                && skin.palette.labelSize === 110 && skin.palette.hintSize === 115
+                && String(skin.palette.leftPad) === "#8040f2" && String(skin.palette.rightPad) === "#acf5a7"
                 && field.text === "привет hello" && field.selectionStart === 2 && field.selectionEnd === 7 && field.activeFocus
                 && hintIsReadable(false)
             skin.palette.keyStart = "black"

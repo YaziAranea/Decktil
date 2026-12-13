@@ -68,6 +68,7 @@ QtObject {
     property color ink: "#FCFCFC"
     property color highlight: "#3DAEE9"
     property bool horizontal: false
+    property bool continuous: false
     readonly property bool usingSkin: preset !== "default"
     readonly property var theme: keyboard && keyboard.style ? keyboard.style.theme || null : null
     readonly property color textColor: usingSkin ? ink : (theme ? theme.keyTextColor : systemColors.text)
@@ -85,7 +86,35 @@ QtObject {
         location: skin.settings.location
         category: "Layout"
     }
+    property Settings styleSettings: Settings {
+        location: skin.settings.location
+        category: "Style"
+    }
+    property int radius: 10
+    property int depth: 55
+    property int labelSize: 100
+    property int hintSize: 100
+    property bool showHints: true
+    property color leftPad: "#52C9FF"
+    property color rightPad: "#FFBB59"
+    function bounded(name, fallback, lo, hi) {
+        const raw = String(styleSettings.value(name, fallback))
+        const value = Number(raw)
+        return /^\d+$/.test(raw) && value >= lo && value <= hi ? value : fallback
+    }
+    function readColor(name, fallback) {
+        const raw = String(styleSettings.value(name, fallback))
+        return /^#[a-fA-F0-9]{6}$/.test(raw) ? raw : fallback
+    }
     function reload() {
+        styleSettings.sync()
+        radius = bounded("radius", 10, 0, 18)
+        depth = bounded("depth", 55, 0, 100)
+        labelSize = bounded("labelSize", 100, 85, 120)
+        hintSize = bounded("hintSize", 100, 75, 125)
+        showHints = String(styleSettings.value("showHints", true)).toLowerCase() !== "false"
+        leftPad = readColor("leftPad", "#52C9FF")
+        rightPad = readColor("rightPad", "#FFBB59")
         layoutSettings.sync()
         showNumberRow = String(layoutSettings.value("numberRow", true)).toLowerCase() !== "false"
         settings.sync()
@@ -97,7 +126,9 @@ QtObject {
             keyEnd = settings.value("keyEnd", "#454B50")
             ink = settings.value("text", "#FCFCFC")
             highlight = settings.value("accent", "#3DAEE9")
-            horizontal = settings.value("direction", "vertical") === "horizontal"
+            const direction = settings.value("direction", "vertical")
+            continuous = direction === "flow"
+            horizontal = continuous || direction === "horizontal"
         }
     }
     function translucent(color, alpha) {

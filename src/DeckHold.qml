@@ -9,6 +9,8 @@ Item {
     required property color accent
     property color panelColor: "#dc212837"
     property color textColor: "white"
+    property color selectedInk: "#101725"
+    property int corner: 9
     property int holdInterval: 500
     property Item sourceKey: null
     property point origin: Qt.point(0, 0)
@@ -102,7 +104,7 @@ Item {
 
     Rectangle {
         anchors.fill: parent
-        radius: 7
+        radius: Math.min(menu.corner, height / 2)
         color: menu.panelColor
         border.color: menu.accent
         border.width: 1
@@ -119,16 +121,15 @@ Item {
             Rectangle {
                 anchors.fill: parent
                 anchors.margins: 2
-                radius: 5
+                radius: Math.max(0, Math.min(menu.corner - 2, height / 2))
                 color: menu.accent
-                opacity: 0.42
                 visible: choice.index === menu.selected
             }
             Text {
                 anchors.centerIn: parent
                 text: choice.modelData
                 textFormat: Text.PlainText
-                color: menu.textColor
+                color: choice.index === menu.selected ? menu.selectedInk : menu.textColor
                 font.pixelSize: Math.round(Math.min(parent.width * 0.63, parent.height * 0.62))
                 font.weight: choice.index === menu.selected ? Font.Bold : Font.Medium
             }

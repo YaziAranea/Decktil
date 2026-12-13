@@ -463,6 +463,17 @@ QtObject {
         }
     }
 
+    // The controller remains usable in layouts without Decktil's theme object.
+    readonly property var padPalette: layout?.deckAppearance?.palette ?? null
+    readonly property color leftAccent: padPalette?.leftPad ?? "#52c9ff"
+    readonly property color rightAccent: padPalette?.rightPad ?? "#ffbb59"
+
+    function contrastInk(accent) {
+        // Without a palette both fallback colours are light.
+        const light = padPalette?.luminance ? padPalette.luminance(accent) : 1
+        return light < 0.179 ? "#ffffff" : light < 0.24 ? "#000000" : "#101725"
+    }
+
     // Keep the feedback outside KeyboardLayout's rows and native touch hit-test tree.
     property Item feedbackLayer: Item {
         id: feedbackSurface
@@ -497,7 +508,7 @@ QtObject {
             selectedKey: selector.leftKey
             position: selector.leftPosition
             label: leftHold.opened ? "" : selector.keyLabel(selector.leftKey)
-            accent: "#52c9ff"
+            accent: selector.leftAccent
             splitLabels: feedbackSurface.splitLabels
             midpoint: feedbackSurface.midpoint
         }
@@ -510,7 +521,7 @@ QtObject {
             selectedKey: selector.rightKey
             position: selector.rightPosition
             label: rightHold.opened ? "" : selector.keyLabel(selector.rightKey)
-            accent: "#ffbb59"
+            accent: selector.rightAccent
             splitLabels: feedbackSurface.splitLabels
             midpoint: feedbackSurface.midpoint
         }
@@ -519,9 +530,11 @@ QtObject {
             objectName: "deckLeftAlternates"
             layout: selector.layout
             leftHand: true
-            accent: selector.layout.deckAppearance ? selector.layout.deckAppearance.accentColor : "#52c9ff"
-            panelColor: selector.layout.deckAppearance ? selector.layout.deckAppearance.popupColor : "#dc212837"
-            textColor: selector.layout.deckAppearance ? selector.layout.deckAppearance.textColor : "white"
+            accent: selector.leftAccent
+            selectedInk: selector.contrastInk(accent)
+            corner: selector.padPalette?.radius ?? 9
+            panelColor: selector.layout?.deckAppearance?.popupColor ?? "#dc212837"
+            textColor: selector.layout?.deckAppearance?.textColor ?? "white"
             onTapped: key => selector.activate(key)
             onChosen: (key, symbol) => selector.chooseAlternate(key, symbol)
         }
@@ -530,9 +543,11 @@ QtObject {
             objectName: "deckRightAlternates"
             layout: selector.layout
             leftHand: false
-            accent: selector.layout.deckAppearance ? selector.layout.deckAppearance.accentColor : "#ffbb59"
-            panelColor: selector.layout.deckAppearance ? selector.layout.deckAppearance.popupColor : "#dc212837"
-            textColor: selector.layout.deckAppearance ? selector.layout.deckAppearance.textColor : "white"
+            accent: selector.rightAccent
+            selectedInk: selector.contrastInk(accent)
+            corner: selector.padPalette?.radius ?? 9
+            panelColor: selector.layout?.deckAppearance?.popupColor ?? "#dc212837"
+            textColor: selector.layout?.deckAppearance?.textColor ?? "white"
             onTapped: key => selector.activate(key)
             onChosen: (key, symbol) => selector.chooseAlternate(key, symbol)
         }
@@ -551,16 +566,36 @@ QtObject {
         required property point position
         required property string label
         required property color accent
+        readonly property color ink: selector.contrastInk(accent)
         required property bool splitLabels
         required property real midpoint
         anchors.fill: parent
         visible: active
         readonly property bool showLabel: active && label.length > 0
         readonly property int labelHeight: Math.round(Math.max(31, Math.min(44, height * 0.18)))
-        readonly property real labelWidth: Math.min(width / 2 - 8, Math.max(labelHeight, caption.implicitWidth + 20))
+        readonly property real hintSpace: alternate.visible ? alternate.implicitWidth + 5 : 0
+        readonly property real labelWidth: Math.min(width / 2 - 8,
+            Math.max(labelHeight, caption.implicitWidth + 20) + hintSpace)
         readonly property real idealX: boundX(position.x - labelWidth / 2)
-        readonly property real labelY: position.y >= labelHeight + 22
-            ? position.y - labelHeight - 16 : Math.min(height - labelHeight - 2, position.y + 16)
+        // Anchor the label to the row, outside the selected key. Crossing
+        // the top edge of the layout flips it below the same key.
+        readonly property real labelY: {
+            if (!selectedKey || !parent) return 0
+            const top = selectedKey.mapToItem(finger, 0, 0).y
+            const clearance = ring.height / 2 + 3
+            const above = Math.min(top - 2, position.y - clearance) - labelHeight
+            const below = Math.max(top + selectedKey.height + 2, position.y + clearance)
+            const other = isLeft ? selector.rightKey : selector.leftKey
+            if (above >= 2) {
+                if (!other || other === selectedKey || below + labelHeight > height - 2)
+                    return above
+                const corner = other.mapToItem(finger, 0, 0)
+                if (corner.x >= idealX + labelWidth || corner.x + other.width <= idealX
+                        || corner.y >= above + labelHeight || corner.y + other.height <= above)
+                    return above
+            }
+            return Math.min(height - labelHeight - 2, below)
+        }
 
         function boundX(x) {
             return Math.max(2, Math.min(width - labelWidth - 2, x))
@@ -580,15 +615,19 @@ QtObject {
             x: Math.max(0, Math.min(parent.width - width, finger.position.x - width / 2))
             y: Math.max(0, Math.min(parent.height - height, finger.position.y - height / 2))
             radius: width / 2
-            color: finger.confirmed ? finger.accent : "#85111922"
-            border.width: 3
-            border.color: finger.accent
+            // A clear centre leaves the letter or alternate symbol visible.
+            // Pressure thickens the rim without moving the point of aim.
+            color: "transparent"
+            border.width: finger.confirmed ? 4 : 2 + Math.round(2 * finger.pressure)
+            border.color: finger.confirmed ? finger.ink : finger.accent
             Rectangle {
-                anchors.centerIn: parent
-                width: 4 + Math.round(10 * finger.pressure)
-                height: width
+                anchors.fill: parent
+                anchors.margins: -1
                 radius: width / 2
-                color: finger.confirmed ? "#17202b" : "white"
+                color: "transparent"
+                border.width: 1
+                border.color: finger.confirmed ? finger.accent : finger.ink
+                opacity: finger.confirmed ? 1 : 0.72
             }
             NumberAnimation {
                 id: clickPulse
@@ -607,42 +646,78 @@ QtObject {
             x: finger.splitLabels ? finger.boundX(finger.isLeft ? finger.midpoint - width - 3
                                                                : finger.midpoint + 3) : finger.idealX
             y: finger.labelY
-            color: finger.confirmed ? "#ffffff" : finger.accent
-            radius: height / 4
-            border.width: finger.confirmed ? 3 : 1
-            border.color: finger.confirmed ? finger.accent : "#17202b"
+            color: finger.confirmed ? finger.ink : finger.accent
+            radius: Math.round(height * 0.30)
+            border.width: finger.confirmed ? 2 : 1
+            border.color: finger.confirmed ? finger.accent
+                : Qt.rgba(finger.ink.r, finger.ink.g, finger.ink.b, 0.28)
             Text {
                 id: caption
-                anchors.centerIn: parent
+                objectName: finger.isLeft ? "deckLeftCaption" : "deckRightCaption"
+                anchors.verticalCenter: parent.verticalCenter
+                x: 6
+                width: parent.width - 12 - finger.hintSpace
+                horizontalAlignment: Text.AlignHCenter
+                elide: Text.ElideRight
                 text: finger.label
-                color: "#111820"
-                font.pixelSize: Math.round(finger.labelHeight * (text.length === 1 ? 0.72 : 0.50))
+                color: finger.confirmed ? finger.accent : finger.ink
+                font.pixelSize: Math.round(finger.labelHeight * (text.length === 1 ? 0.69 : 0.48))
+                font.weight: Font.DemiBold
+                textFormat: Text.PlainText
+            }
+            Text {
+                // Mirror the long-press symbol here as well: a ring at the
+                // exact pad coordinates can cross the corner of the key.
+                id: alternate
+                objectName: finger.isLeft ? "deckLeftAlternateHint" : "deckRightAlternateHint"
+                text: finger.selectedKey?.deckHasAlternates ? finger.selectedKey.smallText : ""
+                visible: text.length > 0 && (selector.padPalette?.showHints ?? true)
+                anchors.top: parent.top
+                anchors.right: parent.right
+                anchors.topMargin: 4
+                anchors.rightMargin: 7
+                color: caption.color
+                font.pixelSize: Math.round(finger.labelHeight * 0.38 * (selector.padPalette?.hintSize ?? 100) / 100)
                 font.weight: Font.DemiBold
                 textFormat: Text.PlainText
             }
         }
     }
 
-    property Rectangle leftMarker: Rectangle {
-        parent: selector.leftKey
+    component KeyMarker: Rectangle {
+        required property color accent
+        required property bool confirmed
         visible: parent !== null
+        enabled: false
         anchors.fill: parent
+        radius: Math.min(height / 2, width / 2, selector.padPalette?.radius ?? 6)
+        color: Qt.rgba(accent.r, accent.g, accent.b, confirmed ? 0.20 : 0.10)
+        border.width: confirmed ? 3 : 2
+        border.color: accent
+        // An opposing hairline keeps the rim visible on matching key colours.
+        Rectangle {
+            anchors.fill: parent
+            anchors.margins: -1
+            radius: parent.radius + 1
+            color: "transparent"
+            border.width: 1
+            border.color: selector.contrastInk(parent.accent)
+            opacity: 0.40
+        }
+    }
+
+    property Rectangle leftMarker: KeyMarker {
+        parent: selector.leftKey
         anchors.margins: 2
         z: 50
-        radius: 6
-        color: "#393daee9"
-        border.width: 3
-        border.color: "#52c9ff"
+        accent: selector.leftAccent
+        confirmed: leftFeedback.confirmed
     }
-    property Rectangle rightMarker: Rectangle {
+    property Rectangle rightMarker: KeyMarker {
         parent: selector.rightKey
-        visible: parent !== null
-        anchors.fill: parent
         anchors.margins: selector.leftKey === parent ? 5 : 2
         z: 51
-        radius: 6
-        color: "#39ffbb59"
-        border.width: 3
-        border.color: "#ffbb59"
+        accent: selector.rightAccent
+        confirmed: rightFeedback.confirmed
     }
 }

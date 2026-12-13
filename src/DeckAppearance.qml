@@ -25,7 +25,7 @@ QtObject {
         }
         return null
     }
-    // BaseKey delivers input and Breeze owns the text, icons, margins and focus states.
+    // Leave input, focus, hit targets and the native layout geometry to Breeze.
     // Attach paint only to the backing item inside its existing key panel.
     function decorateKeys(item) {
         let count = 0
@@ -34,8 +34,8 @@ QtObject {
                 const panel = loader.item
                 if (!panel || !panel.background || panel.control !== item) continue
                 if (!panel.background.children.some(child => child.objectName === "decktilKeyGradient")) {
-                    keyPaint.createObject(panel.background, {keyControl: item})
-                    tintIcons(panel)
+                    const paint = keyPaint.createObject(panel.background, {keyControl: item, keyPanel: panel})
+                    if (paint) decorateLegends(panel, paint)
                 }
                 ++count
             }
@@ -44,16 +44,21 @@ QtObject {
         }
         return count
     }
-    function tintIcons(item) {
+    function decorateLegends(item, paint) {
         if (item.isMask !== undefined && item.color !== undefined && item.source !== undefined) {
-            glyphPaint.createObject(item, {glyph: item})
+            glyphPaint.createObject(item, {glyph: item, paint: paint})
             return
         }
-        for (let child of item.children) tintIcons(child)
+        if (item.font !== undefined && item.text !== undefined && item.horizontalAlignment !== undefined) {
+            if (!item.anchors.centerIn) return
+            labelPaint.createObject(item, {label: item, paint: paint})
+            return
+        }
+        for (let child of item.children) decorateLegends(child, paint)
     }
     function decorate() {
         keyboard = findKeyboard()
-        if (!keyboard || !keyboard.style || !usingSkin) return
+        if (!keyboard || !keyboard.style) return
         if (!backdrop) {
             for (let child of keyboard.children) {
                 if (child.sourceComponent === keyboard.style.keyboardBackground && child.item) {
@@ -66,19 +71,19 @@ QtObject {
     }
 
     property Timer waitForPanels: Timer {
-        running: skin.presented && skin.usingSkin && !skin.decorated
+        running: skin.presented && !skin.decorated
         interval: 250
         repeat: true
         onTriggered: skin.decorate()
     }
-    onUsingSkinChanged: if (usingSkin) Qt.callLater(decorate)
+    onUsingSkinChanged: Qt.callLater(decorate)
     onPresentedChanged: if (presented) Qt.callLater(refresh)
     function refresh() {
         keyboard = findKeyboard()
         palette.desktopMode = skin.desktopMode
         palette.keyboard = keyboard || layout
         palette.reload()
-        if (usingSkin) Qt.callLater(decorate)
+        Qt.callLater(decorate)
     }
     Component.onCompleted: Qt.callLater(refresh)
     Component.onDestruction: if (backdrop) backdrop.destroy()
@@ -100,27 +105,121 @@ QtObject {
             id: paint
             objectName: "decktilKeyGradient"
             required property Item keyControl
-            readonly property bool indicated: keyControl.pressed
-                                               || (keyControl.key === Qt.Key_Shift && InputContext.capsLockActive)
+            required property Item keyPanel
+            readonly property bool indicated: keyControl.pressed ||
+                (keyControl.key === Qt.Key_Shift && InputContext.capsLockActive)
+            readonly property bool enter: keyControl.key === Qt.Key_Return || keyControl.key === Qt.Key_Enter
+            readonly property bool suggestion: keyControl.objectName.startsWith("deckSuggestion")
+            readonly property bool space: keyControl.key === Qt.Key_Space
+            readonly property bool secondary: !suggestion && !space && (keyControl.functionKey || keyControl.highlighted)
+            readonly property color foreground: enter ? skin.accentTextColor : skin.textColor
+            readonly property bool sculpted: skin.usingSkin || (skin.palette.depth !== 55 && !!skin.palette.theme)
+            readonly property real relief: suggestion ? 0 : skin.palette.depth / 100
+            readonly property int lift: indicated ? 0 : Math.round(relief * 3)
+            // In a continuous gradient each key samples its own segment of the row.
+            // Use layout geometry only. Touch locations and typing never move the gradient.
+            readonly property real rowWidth: Math.max(1, skin.layout.width)
+            readonly property real leftEdge: keyControl.x + (keyControl.parent ? keyControl.parent.x : 0)
+            readonly property color startTone: tone(skin.palette.continuous ? sample(leftEdge) : skin.palette.keyStart)
+            readonly property color endTone: tone(skin.palette.continuous ? sample(leftEdge + keyControl.width) : skin.palette.keyEnd)
+            function sample(x) {
+                return Qt.tint(skin.palette.keyStart, skin.translucent(skin.palette.keyEnd,
+                                Math.max(0, Math.min(1, x / rowWidth))))
+            }
+            function tone(base) {
+                if (!skin.usingSkin && skin.palette.theme) {
+                    const theme = skin.palette.theme
+                    return indicated ? theme.normalKeyPressedBackgroundColor
+                                     : secondary ? theme.highlightedKeyBackgroundColor : theme.normalKeyBackgroundColor
+                }
+                if (enter)
+                    return indicated ? Qt.tint(skin.accentColor, skin.translucent(foreground, 0.13)) : skin.accentColor
+                if (indicated)
+                    return Qt.tint(base, skin.translucent(skin.accentColor, 0.30))
+                if (suggestion)
+                    return Qt.tint(base, skin.translucent(skin.palette.backgroundStart, 0.56))
+                if (secondary)
+                    return Qt.tint(base, skin.translucent(skin.accentColor, 0.16))
+                return base
+            }
+            // Paint the lower lip inside the original key, never over a neighbour.
             anchors.fill: parent
-            visible: skin.usingSkin
-            radius: parent ? parent.radius : 0
-            border.width: indicated ? 2 : 0
-            border.color: skin.accentColor
+            anchors.bottomMargin: lift
+            visible: sculpted
+            radius: Math.max(0, Math.min(skin.palette.radius, height / 2, width / 2))
+            Binding {
+                target: paint.keyPanel; property: "radius"
+                when: paint.keyPanel.radius !== undefined && (paint.sculpted || skin.palette.radius !== 10)
+                value: paint.radius
+            }
+            Binding {
+                target: paint.keyPanel; property: "color"
+                when: paint.sculpted && paint.keyPanel.color !== undefined
+                value: Qt.tint(paint.endTone, Qt.rgba(0, 0, 0, .20 + paint.relief * .25))
+            }
+            border.width: indicated ? 2 : (relief > 0 ? 1 : 0)
+            border.color: indicated ? (enter ? foreground : skin.accentColor)
+                         : Qt.rgba(1, 1, 1, 0.06 + relief * 0.14)
             gradient: Gradient {
                 orientation: skin.palette.horizontal ? Gradient.Horizontal : Gradient.Vertical
-                GradientStop { position: 0; color: paint.indicated ? Qt.tint(skin.palette.keyStart, skin.translucent(skin.accentColor, 0.30)) : skin.palette.keyStart }
-                GradientStop { position: 1; color: paint.indicated ? Qt.tint(skin.palette.keyEnd, skin.translucent(skin.accentColor, 0.30)) : skin.palette.keyEnd }
+                GradientStop { position: 0; color: paint.startTone }
+                GradientStop { position: 1; color: paint.endTone }
+            }
+            Rectangle {
+                visible: paint.space && paint.height >= 22
+                width: Math.min(parent.width * 0.3, 85)
+                height: 2
+                radius: 1
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: 3
+                color: skin.translucent(skin.accentColor, 0.7)
             }
         }
     }
+
+    property Component labelPaint: Component {
+        QtObject {
+            id: legend
+            required property Item label
+            required property Item paint
+            readonly property bool resize: skin.usingSkin || skin.palette.labelSize !== 100
+            readonly property real size: {
+                const factor = skin.palette.labelSize / 100
+                const count = Math.max(1, label.text.length)
+                const base = paint.suggestion ? 49 : paint.space ? 43 : count > 1 ? 47 : 62
+                const scale = skin.keyboard && skin.keyboard.style ? skin.keyboard.style.scaleHint : 0.34
+                const desired = Math.max(12, base * scale * factor)
+                return Math.max(9, Math.round(Math.min(desired, paint.height * 0.80,
+                                (paint.width - 8) / (count * 0.68))))
+            }
+            property Binding sizeBinding: Binding {
+                target: legend.label; property: "font.pixelSize"
+                value: legend.size; when: legend.resize
+            }
+            property Binding weightBinding: Binding {
+                target: legend.label; property: "font.weight"
+                value: legend.paint.suggestion ? Font.Normal : Font.Medium
+                when: skin.usingSkin
+            }
+            property Binding labelColor: Binding {
+                target: legend.label; property: "color"
+                value: legend.paint.foreground; when: skin.usingSkin
+            }
+            property Binding labelOpacity: Binding {
+                target: legend.label; property: "opacity"
+                value: 0.86; when: skin.usingSkin && legend.paint.space
+            }
+        }
+    }
+
     property Component glyphPaint: Component {
         QtObject {
             id: glyphStyle
             required property Item glyph
-            property Binding tint: Binding { target: glyphStyle.glyph; property: "color"; value: skin.textColor; when: skin.usingSkin }
+            required property Item paint
+            property Binding tint: Binding { target: glyphStyle.glyph; property: "color"; value: glyphStyle.paint.foreground; when: skin.usingSkin }
             property Binding mask: Binding { target: glyphStyle.glyph; property: "isMask"; value: true; when: skin.usingSkin }
         }
     }
-
 }

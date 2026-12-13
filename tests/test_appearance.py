@@ -102,7 +102,8 @@ class AppearanceTests(unittest.TestCase):
                         break
                     time.sleep(0.04)
                 self.assertIn("Decktil palette loaded", output.read_text())
-                appearance.save(CUSTOM)
+                appearance.save(CUSTOM, style={"leftPad":"#8040F2", "rightPad":"#ACF5A7", "radius":14,
+                                               "depth":25, "labelSize":110, "hintSize":115})
                 self.assertEqual(proc.wait(timeout=6), 0, output.read_text())
             finally:
                 if proc.poll() is None:

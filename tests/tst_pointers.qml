@@ -8,13 +8,26 @@ Item {
     width: 1280
     height: 360
     property var deckAppearance: null
+    property real rowHeight: height
+    QtObject {
+        id: theme
+        property QtObject palette: QtObject {
+            property color leftPad: "#000000"
+            property color rightPad: "#ffffff"
+            property int radius: 11
+            property bool showHints: true
+            function luminance(color) { return color.r }
+        }
+    }
 
     component Letter: Item {
         required property string text
         readonly property int key: text.charCodeAt(0)
         readonly property int keyType: QtVirtualKeyboard.KeyType.Key
         signal clicked()
-        height: parent.height
+        property bool deckHasAlternates: false
+        property string smallText: ""
+        height: panel.rowHeight
     }
     // The raw centre of each pad lands just inside the first key of its pair.
     Letter { id: a; x: 0; width: 352; text: "a" }
@@ -47,6 +60,54 @@ Item {
             frame(0, 0, 0, 0, 0)
             receiver.typed = ""
             receiver.feedbackCount = 0
+        }
+        function cleanup() {
+            frame(0, 0, 0, 0, 0)
+            panel.deckAppearance = null
+            panel.rowHeight = panel.height
+            theme.palette.showHints = true
+            a.deckHasAlternates = false
+            a.smallText = ""
+        }
+        function test_theme_and_confirmed_contrast() {
+            frame(0, 0, 0, 0)
+            compare(selector.leftMarker.border.color, "#52c9ff")
+            compare(selector.rightMarker.border.color, "#ffbb59")
+            panel.deckAppearance = theme
+            compare(selector.leftMarker.radius, theme.palette.radius)
+            compare(selector.leftMarker.border.color, theme.palette.leftPad)
+            compare(selector.rightMarker.border.color, theme.palette.rightPad)
+            const left = findChild(selector.feedbackLayer, "deckLeftCaption")
+            const right = findChild(selector.feedbackLayer, "deckRightCaption")
+            compare(left.color, "#ffffff")
+            compare(right.color, "#101725")
+            compare(left.parent.color, theme.palette.leftPad)
+            compare(right.parent.color, theme.palette.rightPad)
+            frame(0, 0, 0, 0, 3, 3)
+            compare(left.parent.color, "#ffffff")
+            compare(right.parent.color, "#101725")
+            compare(left.color, theme.palette.leftPad)
+            compare(right.color, theme.palette.rightPad)
+            compare(receiver.typed, "ac")
+        }
+        function test_top_row_hints_and_ring_pressure() {
+            panel.deckAppearance = theme
+            panel.rowHeight = 45
+            a.smallText = "!"
+            a.deckHasAlternates = true
+            frame(0, 32767, 0, 32767)
+            const hint = findChild(selector.feedbackLayer, "deckLeftHint")
+            const symbol = findChild(selector.feedbackLayer, "deckLeftAlternateHint")
+            const cursor = findChild(selector.feedbackLayer, "deckLeftCursor")
+            verify(hint.visible && hint.y >= a.height && hint.y + hint.height <= panel.height)
+            verify(symbol.visible)
+            compare(symbol.text, "!")
+            compare(cursor.color.a, 0)
+            const width = cursor.border.width
+            selector.updateFrame(0, 32767, 0, 32767, 3, 0, 0, 31, 0, ++serial)
+            verify(cursor.border.width > width)
+            theme.palette.showHints = false
+            verify(!symbol.visible && hint.visible)
         }
         function test_jitter_at_adjacent_keys() {
             frame(0, 0, 0, 0)

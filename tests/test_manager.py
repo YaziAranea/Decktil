@@ -218,11 +218,12 @@ def private_session(root):
     assert page().theme_buttons["default"].get_active()
     page().theme_buttons["custom"].clicked()
     assert page().draft["keyStart"].lower() == "#7d31b7" and page().draft["direction"] == "horizontal"
-    assert page().details.get_expanded()
+    assert page().stack.get_visible_child_name() == "colors"
     page().contrast.clicked()
     assert page().draft["text"] == appearance.readable_ink(page().draft)
+    page().tabs["themes"].clicked()
     page().theme_buttons["porcelain"].clicked()
-    assert not page().details.get_expanded()
+    assert page().stack.get_visible_child_name() == "themes"
     assert page().draft["text"] == appearance.PRESETS["porcelain"]["text"]
     click("back")
     assert appearance.load()["preset"] == "default"
@@ -231,6 +232,56 @@ def private_session(root):
     page().number_row.set_active(True)
     page().apply.clicked()
     assert appearance.load()["preset"] == "midnight", "Changing only the row reverted an external theme change"
+    click("back")
+    # All styling is staged. A saved design can be recalled without
+    # applying it, including after a language change and a full reopen.
+    click("appearance")
+    page().theme_buttons["aurora"].clicked()
+    assert page().direction.get_active_id() == "flow"
+    page().tabs["keys"].clicked()
+    page().sliders["radius"].set_value(15)
+    page().sliders["labelSize"].set_value(115)
+    page().sliders["depth"].set_value(80)
+    page().hints.set_active(False)
+    page().values["leftPad"].set_text("#aadd55")
+    page().values["rightPad"].set_text("023456")
+    assert page().style["rightPad"] == "#023456"
+    assert page().style["leftPad"] == "#AADD55"
+    assert not page().sliders["hintSize"].get_sensitive()
+    page().compare.emit("pressed")
+    assert page().comparing
+    page().compare.emit("released")
+    assert not page().comparing
+    assert appearance.load()["preset"] == "midnight"
+    assert appearance.load_style() == appearance.STYLE_DEFAULTS
+    page().tabs["library"].clicked()
+    page().entry.set_text("Моя тема")
+    window.language.set_active(1)
+    assert page().stack.get_visible_child_name() == "library"
+    assert page().entry.get_text() == "Моя тема"
+    assert page().style["radius"] == 15 and not page().style["showHints"]
+    page().archive()
+    assert list(appearance.list_themes()) == ["Моя тема"]
+    page().entry.set_text("Моя тема")
+    page().archive()
+    assert page().message.get_visible()
+    page().revert.clicked()
+    assert page().style == appearance.STYLE_DEFAULTS
+    page().recall(None, appearance.list_themes()["Моя тема"])
+    assert page().style["radius"] == 15 and page().draft["direction"] == "flow"
+    page().apply.clicked()
+    assert appearance.load_style() == page().style
+    assert appearance.load()["preset"] == "custom"
+    assert not page().apply.is_sensitive()
+    page().tabs["colors"].clicked()
+    page().values["accent"].set_text("00FF00")
+    assert page().draft["accent"] == "#00FF00"
+    for _ in range(12):
+        page().shuffle()
+        assert page().draft["direction"] == "flow"
+    page().revert.clicked()
+    assert page().draft == appearance.load()
+    window.language.set_active(0)
     click("back")
     fixture = root / "state.json"
     state = json.loads(fixture.read_text())
