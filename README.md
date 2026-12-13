@@ -4,7 +4,7 @@
 
 ![Decktil в теме «Сияние». Голубой указатель левого трекпада над буквой «в», оранжевый указатель правого над «д»](https://raw.githubusercontent.com/YaziAranea/Decktil/v0.10.0/docs/keyboard.png)
 
-**[Скачать Decktil v0.10.0](https://github.com/YaziAranea/Decktil/releases/download/v0.10.0/Decktil.tar.gz)** · [О предварительном выпуске](https://github.com/YaziAranea/Decktil/releases/tag/v0.10.0) · [Установка и обновление](INSTALL.md) · [Стабильный выпуск](https://github.com/YaziAranea/Decktil/releases/latest)
+**[Скачать Decktil v0.10.0](https://github.com/YaziAranea/Decktil/releases/download/v0.10.0/Decktil.tar.gz)** · [Что нового в v0.10.0](https://github.com/YaziAranea/Decktil/releases/tag/v0.10.0) · [Установка и обновление](INSTALL.md)
 
 На рабочем столе Steam Deck распакуйте архив и откройте **Decktil.desktop**. Менеджер определит, запущен KDE Plasma Wayland или X11. Из Wayland можно также настроить Big Picture и игровой режим SteamOS.
 
