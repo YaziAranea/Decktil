@@ -430,11 +430,18 @@ class Bridge(dbus.service.Object):
                     self.desktop_erase_until = 0.0
                     if not route_pads and self.visible and not closing and self.acquiring_from_desktop():
                         self.desktop_erase_until = time.monotonic() + OSK_INPUT_SECONDS
-                if not self.visible or closing or (not route_pads and time.monotonic() >= self.desktop_erase_until):
+                # Plasma can be visible while Steam is still handing the pads
+                # over. Show fresh contacts immediately, but never queue a
+                # click or release a gesture from an earlier verified pin.
+                preview = (not route_pads and time.monotonic() >= self.desktop_erase_until)
+                if not self.visible or closing or preview:
                     self.cancel_erase()
                     self.last_down = None
+                    if not self.visible or closing or not self.profile_waiting or self.verified_pin is not None:
+                        continue
+                touches = ((report[10] >> 3) & 3) if route_pads or preview else 0
+                if preview and not touches and (self.last_frame is None or not self.last_frame[4]):
                     continue
-                touches = ((report[10] >> 3) & 3) if route_pads else 0
                 clicks = ((report[10] >> 1) & 3) if route_pads else 0
                 previous = self.last_down
                 prior_triggers = self.held_triggers if previous is not None else 0
@@ -443,7 +450,7 @@ class Bridge(dbus.service.Object):
                 # only the actual trigger state controls its analog hysteresis.
                 down = self.last_down = self.held_triggers | (clicks & touches)
                 press = (down & ~previous) & touches if previous is not None else 0
-                if x_down and not guide_down:
+                if x_down and not guide_down and not preview:
                     if erase_edge and self.recovery_editor():
                         press |= ERASE_BUTTON
                     if press & ERASE_BUTTON or held_erase:
@@ -453,7 +460,7 @@ class Bridge(dbus.service.Object):
                     self.stop_input()
                     continue
                 coords = struct.unpack_from("<hhhh", report, 16)
-                raw_force = struct.unpack_from("<HH", report, 56)
+                raw_force = struct.unpack_from("<HH", report, 56) if route_pads else (0, 0)
                 # The firmware decides the actual pad click. The lower threshold
                 # provides tactile travel without a second keypress. Latching it
                 # prevents pressure noise or holding the key from buzzing.
@@ -488,7 +495,8 @@ class Bridge(dbus.service.Object):
                     if serial == 1:
                         self.recent_frames.clear()
                     info = InputFrame(now, touches, press, down, preload, list(raw_force))
-                    self.recent_frames[serial] = info
+                    if route_pads:
+                        self.recent_frames[serial] = info
                     for side in (0, 1):
                         if press & clicks & (1 << side):
                             self.force_samples[side] = info
@@ -523,6 +531,8 @@ class Bridge(dbus.service.Object):
         if self.visible and not was_visible:
             self.field_return.cancel()
             self.profile_open_after = time.monotonic() + PROFILE_SETTLE_SECONDS
+            self.retry = 0.0
+            self.enter_error = ""
         if self.visible != was_visible:
             self.panel_epoch += 1
             self.PersonalChanged()
@@ -541,8 +551,9 @@ class Bridge(dbus.service.Object):
 
     def sync_profile(self):
         wanted = self.visible and self.fd is not None and not self.locked and not self.in_game
-        if not wanted or self.ready:
-            self.profile_waiting = False
+        # Keep the 45 ms poll active through the retry deadline. Otherwise
+        # a failed pin can wait up to another 900 ms for maintenance().
+        self.profile_waiting = wanted and not self.ready
         if not wanted:
             self.stop_input()
         # Rebinding a still-held B to the desktop Escape/Backspace could send
@@ -564,8 +575,7 @@ class Bridge(dbus.service.Object):
             if stamp is not None:
                 delay = PROFILE_OSK_GRACE_SECONDS if self.chord.stock_open else PROFILE_SETTLE_SECONDS
                 acquire_after = max(acquire_after, stamp + delay)
-            self.profile_waiting = now < acquire_after
-            if self.profile_waiting:
+            if now < acquire_after:
                 return
             if stamp and now - stamp <= 4:
                 action = ["enter-after-osk", str(stamp)]
@@ -594,10 +604,14 @@ class Bridge(dbus.service.Object):
                     except (OSError, ValueError):
                         self.stop_input()
                     self.route_until = 0.0
+                first_failure = not self.enter_error
                 if error and error != self.enter_error:
                     log.info("%s", error)
-                self.enter_error = error
-                self.retry = time.monotonic() + ((.12 if action[0] == "enter-after-osk" else 1) if error else 0)
+                if self.panel_epoch == epoch:
+                    self.profile_waiting = self.visible and not self.ready and not self.locked and not self.in_game
+                    self.enter_error = error
+                    retry_delay = .12 if first_failure or action[0] == "enter-after-osk" else 1
+                    self.retry = time.monotonic() + retry_delay if error else 0.0
                 if self.ready and not continuing:
                     self.last_down = self.last_frame = None
                     self.feedback.begin()

@@ -208,6 +208,25 @@ class ProfileRecovery(unittest.TestCase):
                 self.force.reset_mock()
                 self.assertEqual(json.loads(self.state.read_text()),{"pid":99,"index":2})
 
+    def test_stuck_desktop_osk_releases_before_the_normal_activation_timeout(self):
+        with patch.object(profile, "recent_log", side_effect=lambda _: self.log(profile.DESKTOP)), \
+                patch.object(profile, "active_app", return_value=profile.STEAM_UI), \
+                patch.object(profile, "wait_for", side_effect=[False, True]) as wait:
+            with self.assertRaisesRegex(RuntimeError, "did not activate"):
+                profile.enter(9.5)
+        self.assertEqual(wait.call_args_list, [call(2, profile.KEYBOARD, .32), call(2, profile.DESKTOP, .18)])
+        self.assertEqual(self.force.call_args_list, [call(profile.KEYBOARD), call(0)])
+        self.assertFalse(self.state.exists())
+
+    def test_osk_already_released_keeps_remaining_activation_budget(self):
+        with patch.object(profile, "recent_log", side_effect=lambda _: self.log(profile.DESKTOP)), \
+                patch.object(profile, "active_app", side_effect=[profile.STEAM_UI, profile.DESKTOP,
+                                                               profile.KEYBOARD]), \
+                patch.object(profile, "wait_for", side_effect=[False, True]) as wait:
+            profile.enter(9.5)
+        self.assertEqual(wait.call_args_list, [call(2, profile.KEYBOARD, .32), call(2, profile.KEYBOARD, 1.28)])
+        self.force.assert_called_once_with(profile.KEYBOARD)
+
     def test_wrong_event_editor_or_lease_does_not_take_steam_controls(self):
         self.enterContext(patch.object(profile,"active_app",return_value=769))
         for origin,extra,when in [

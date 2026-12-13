@@ -59,11 +59,8 @@ def write_layout(path, body):
             temp.unlink(missing_ok=True)
 
 
-WORDS_HEADER = ".pragma library\n// Completion index with one-letter buckets\n"
-SPELLING_HEADER = ".pragma library\n// Spelling index with word ranks\n"
-NEXT_HEADER = ".pragma library\n// Next-word index with suffix contexts\n"
-# Only the small first-letter buckets use these everyday conversation choices.
-# The full two-letter buckets retain corpus order for longer prefixes and spelling.
+# Seed the quick preview and first-letter buckets with everyday choices.
+# The worker retains corpus order for longer prefixes and spelling.
 FIRST_LETTER_PICKS = (
     "привет пока почему спасибо сейчас сегодня да давай для можно мне могу "
     "буду будет был хорошо хочу хочешь фото файл фильм йогурт йога йод "
@@ -71,12 +68,6 @@ FIRST_LETTER_PICKS = (
     "hello how have yes you your please people play do did don't just job join "
     "x-ray xbox xylophone zero zone zoom"
 ).split()
-
-
-def cache_header(header, compressed):
-    # Published archives normalize every file timestamp. Identify the bytes
-    # used to build the index even when upgrading or restoring such archives.
-    return header + "// Source SHA-256: " + hashlib.sha256(compressed).hexdigest() + "\n"
 
 
 def write_index(path, header, body):
@@ -94,112 +85,6 @@ def current_index(path, header):
         checksum = stream.readline(96)
         digest = hashlib.sha256(stream.read()).hexdigest().encode("ascii")
         return checksum == b"// Index SHA-256: " + digest + b"\n"
-
-
-def write_predictions(index, model):
-    try:
-        compressed = model.read_bytes()
-        header = cache_header(NEXT_HEADER, compressed)
-        if current_index(index, header):
-            return
-        with gzip.open(io.BytesIO(compressed), "rt", encoding="utf-8") as stream:
-            data = json.load(stream)
-        if not isinstance(data, dict) or data.get("format") != 1:
-            raise ValueError("unsupported prediction model")
-        source = []
-        for key in ("bigram", "trigram", "suffix"):
-            table = data.get(key, {} if key == "suffix" else None)
-            if not isinstance(table, dict):
-                raise ValueError(f"missing {key} predictions")
-            source.append("var " + key + " = " + json.dumps(table, ensure_ascii=False, separators=(",", ":")))
-    except (OSError, EOFError, ValueError, zlib.error) as error:
-        # The keyboard and its ordinary prefix completions remain usable.
-        print(f"Next-word suggestions unavailable for {model.name}: {error}", file=sys.stderr)
-        write_layout(index, NEXT_HEADER + "var bigram = {}\nvar trigram = {}\nvar suffix = {}\n")
-        return
-    write_index(index, header, "\n".join(source) + "\n")
-
-
-def write_completions(index, dictionary, spelling_index=None):
-    try:
-        compressed = dictionary.read_bytes()
-        header = cache_header(WORDS_HEADER, compressed)
-        spelling_header = cache_header(SPELLING_HEADER, compressed)
-        if current_index(index, header) and (spelling_index is None or current_index(spelling_index, spelling_header)):
-            return
-        buckets = {}
-        initial = {}
-        spelling = {}
-        with gzip.open(io.BytesIO(compressed), "rt", encoding="utf-8") as words:
-            for rank, line in enumerate(words, 1):
-                word = line.strip()
-                if not word:
-                    continue
-                buckets.setdefault(word[:2], []).append(word)
-                # A short frequency list supplies both literal suggestions and the
-                # Russian inflection engine. Avoid subtitle fragments beginning with
-                # a soft/hard sign or ы. Attested ы headwords are picked below.
-                if len(word) > 1 and word[0] not in "ьъы":
-                    first = initial.setdefault(word[0], [])
-                    if len(first) < 64:
-                        first.append(word)
-                if spelling_index is not None:
-                    spelling.setdefault(word[:2], {})[word[2:]] = rank
-    except (OSError, EOFError, UnicodeError, zlib.error) as error:
-        print(f"Word completions unavailable for {dictionary.name}: {error}", file=sys.stderr)
-        write_layout(index, WORDS_HEADER + "var words = {}\n")
-        if spelling_index is not None:
-            write_layout(spelling_index, SPELLING_HEADER + "var spelling = {}\n")
-        return
-    for word in reversed(FIRST_LETTER_PICKS):
-        if word in buckets.get(word[:2], ()):
-            first = initial.setdefault(word[0], [])
-            if word in first:
-                first.remove(word)
-            first.insert(0, word)
-            del first[64:]
-    buckets.update(initial)
-    write_index(index, header, "var words = " +
-                 json.dumps(buckets, ensure_ascii=False, separators=(",", ":")) + "\n")
-    if spelling_index is not None:
-        write_index(spelling_index, spelling_header, "var spelling = " +
-                     json.dumps(spelling, ensure_ascii=False, separators=(",", ":")) + "\n")
-
-
-def write_morphology(index, dictionary):
-    empty = ".pragma library\nvar model = null\n"
-    if dictionary is None:
-        write_layout(index, empty)
-        return
-    try:
-        compressed = dictionary.read_bytes()
-        header = cache_header(".pragma library\n", compressed)
-        if current_index(index, header):
-            return
-        with gzip.open(io.BytesIO(compressed), "rt", encoding="utf-8") as stream:
-            data = json.load(stream)
-        if not isinstance(data, dict) or data.get("format") != 1 or not isinstance(data.get("families"), list):
-            raise ValueError("unsupported Russian morphology format")
-        families = data["families"]
-        by_word = {}
-        for family_id, (lemma, _, forms) in enumerate(families):
-            # One spelling can have several readings in the same family.
-            surfaces = {form[0] for form in forms}
-            surfaces.add(lemma)
-            for word in sorted(surfaces):
-                by_word.setdefault(word, []).append(family_id)
-        companions = data.get("companions", {})
-        if not isinstance(companions, dict):
-            raise ValueError("invalid Russian adjective and noun combinations")
-        payload = json.dumps({"families": families, "byWord": by_word, "companions": companions},
-                             ensure_ascii=False, separators=(",", ":"))
-    except (OSError, EOFError, TypeError, IndexError, ValueError, zlib.error) as error:
-        print(f"Russian inflection suggestions unavailable: {error}", file=sys.stderr)
-        write_layout(index, empty)
-        return
-    # A single JSON string avoids compiling hundreds of thousands of QML
-    # JavaScript array and object literals when the Russian layout opens.
-    write_index(index, header, "var model = JSON.parse(" + json.dumps(payload, ensure_ascii=False) + ")\n")
 
 
 def add_alternate_keys(layout):
@@ -262,6 +147,73 @@ def add_paste_key(content, indent, name):
     return hide.sub(lambda m: m[1] + paste + "\n" + m[0], content)
 
 
+def dictionary_text(path):
+    try:
+        return gzip.decompress(path.read_bytes()).decode("utf-8")
+    except (OSError, EOFError, UnicodeError, zlib.error) as error:
+        print(f"Suggestions unavailable for {path.name}: {error}", file=sys.stderr)
+        return ""
+
+
+def write_worker(dest, code, gaming):
+    """Keep large word tables out of the QML thread, including the first show."""
+    src = DELEGATE.parent
+    # Qt's WorkerScript engine needs ES modules. Reuse the same functions
+    # as the small synchronous preview and the prediction regression tests.
+    grammar = (src / "DeckGrammar.js").read_text().removeprefix(".pragma library\n")
+    write_layout(dest / "DeckGrammar.mjs", grammar + "\nexport { candidates }\n")
+    prediction = (src / "DeckPrediction.js").read_text().removeprefix(".pragma library\n")
+    prediction = prediction.replace('.import "DeckGrammar.js" as Grammar',
+                                    'import * as Grammar from "./DeckGrammar.mjs"')
+    write_layout(dest / "DeckPrediction.mjs", prediction + "\nexport { choices }\n")
+    write_layout(dest / "DeckWorker.mjs", (src / "DeckWorker.js").read_text())
+    directory = src / "words"
+    paths = [directory / f"{code}.txt.gz", directory / f"{code}-next.json.gz"]
+    if code == "ru":
+        paths.append(directory / "ru-morph.json.gz")
+    data, quick = dest / "DeckData.mjs", dest / "DeckQuick.js"
+    digest = hashlib.sha256(json.dumps([code, gaming, FIRST_LETTER_PICKS]).encode())
+    for path in paths:
+        try:
+            digest.update(hashlib.sha256(path.read_bytes()).digest())
+        except OSError:
+            digest.update(b"missing")
+    marker = "// Decktil source v1: " + digest.hexdigest() + "\n"
+    if current_index(data, marker) and current_index(quick, ".pragma library\n" + marker):
+        return
+    words = dictionary_text(paths[0])
+    phrases = dictionary_text(paths[1])
+    morphology = dictionary_text(paths[2]) if code == "ru" else ""
+    # Only data strings enter the generated module, never executable input.
+    payload = dict(source=words, phrases=phrases, inflections=morphology,
+                   picks=FIRST_LETTER_PICKS, spellCheck=not gaming)
+    write_index(data, marker, "".join(
+        f"export const {name} = {json.dumps(value, ensure_ascii=False)};\n"
+        for name, value in payload.items()))
+    # A small first-pass dictionary is available while the worker initializes.
+    buckets = {}
+    for rank, word in enumerate(io.StringIO(words)):
+        if rank >= 5000:
+            break
+        word = word.strip()
+        if len(word) > 1:
+            for prefix in (word[0], word[:2]):
+                group = buckets.setdefault(prefix, [])
+                if len(group) < 8:
+                    group.append(word)
+    if words:
+        for word in reversed(FIRST_LETTER_PICKS):
+            if ("а" <= word[0] <= "я" or word[0] == "ё") != (code == "ru"):
+                continue
+            for prefix in (word[0], word[:2]):
+                group = buckets.setdefault(prefix, [])
+                if word in group:
+                    group.remove(word)
+                group.insert(0, word)
+    write_index(quick, ".pragma library\n" + marker, "var words = " +
+                json.dumps(buckets, ensure_ascii=False, separators=(",", ":")) + "\n")
+
+
 def generate_layouts(*, gaming=False):
     layout_root.mkdir(mode=0o700, parents=True, exist_ok=True)
     # All layout pages share one QML singleton, including when changing languages.
@@ -284,7 +236,7 @@ def generate_layouts(*, gaming=False):
             local_delegate.symlink_to(DELEGATE)
         # QML resolves relative JS imports against the component's real path.
         components = ("DeckAlternates.js", "DeckHold.qml", "DeckKeyHint.qml", "DeckAppearance.qml", "DeckPasteKey.qml",
-                      "DeckPrediction.js", "DeckGrammar.js", "DeckNumberRow.qml")
+                      "DeckPrediction.js", "DeckGrammar.js", "DeckSuggestions.qml", "DeckNumberRow.qml")
         if gaming:
             components += ("DeckGameWordRow.qml",)
         else:
@@ -292,12 +244,8 @@ def generate_layouts(*, gaming=False):
         for component in components:
             write_layout(dest / component, DELEGATE.with_name(component).read_text())
         # SteamOS resolves en_US/main.fallback in the fallback layout directory.
-        if not gaming or (language / "main.qml").is_file():
-            code = "ru" if language.name == "ru_RU" else "en"
-            dictionary = DELEGATE.parent / "words" / f"{code}.txt.gz"
-            write_predictions(dest / "DeckNext.js", dictionary.parent / f"{code}-next.json.gz")
-            write_completions(dest / "DeckWords.js", dictionary, None if gaming else dest / "DeckSpelling.js")
-            write_morphology(dest / "DeckMorphData.js", dictionary.parent / "ru-morph.json.gz" if code == "ru" else None)
+        if (language / "main.qml").is_file():
+            write_worker(dest, "ru" if language.name == "ru_RU" else "en", gaming)
         for source in language.iterdir():
             target = dest / source.name
             if source.suffix != ".qml":

@@ -3,9 +3,6 @@ import QtQuick
 import QtQuick.Layouts
 import QtQuick.VirtualKeyboard.Components
 import QtQuick.VirtualKeyboard.Settings
-import "DeckWords.js" as Dictionary
-import "DeckNext.js" as NextWords
-import "DeckMorphData.js" as Morph
 import "DeckPrediction.js" as Prediction
 
 KeyboardRow {
@@ -20,9 +17,13 @@ KeyboardRow {
     // the suffix that Decktil delivered to the currently verified field.
     readonly property var wordContext: Prediction.context(
         host.predictionText, host.predictionText.length, VirtualKeyboardSettings.locale)
-    readonly property var choices: Prediction.choices(
-        wordContext, Dictionary.words, NextWords.bigram, NextWords.trigram,
-        host.personalWords, null, Morph.model, NextWords.suffix, true)
+    property DeckSuggestions suggestions: DeckSuggestions {
+        context: row.wordContext
+        active: row.visible
+        personal: row.host.personalWords
+        atEnd: true
+    }
+    readonly property var choices: suggestions.choices
     readonly property var candidates: choices.words
 
     Repeater {

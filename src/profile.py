@@ -429,7 +429,18 @@ def enter(event_at=None):
         state = {"index": index, "pid": pid}
         atomic_text(STATE, json.dumps(state))
         force(KEYBOARD)
-        if not wait_for(index, KEYBOARD) or not valid(state):
+        # A closed native OSK can leave Steam pinned to its 769 profile.
+        # If that same displacement persists, let release() restore Desktop
+        # promptly. Keep the full activation budget for normal transitions.
+        if current == STEAM_UI:
+            activated = wait_for(index, KEYBOARD, .32)
+            if not activated and not (
+                active_app(index) == STEAM_UI and osk_displaced(index, event_at, pinned)
+            ):
+                activated = wait_for(index, KEYBOARD, 1.28)
+        else:
+            activated = wait_for(index, KEYBOARD)
+        if not activated or not valid(state):
             raise RuntimeError("Steam did not activate the Deck keyboard configuration")
         if fd is not None and not template_was_read(fd):
             raise RuntimeError("Steam did not reload the updated Deck keyboard configuration")

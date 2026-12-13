@@ -3,10 +3,6 @@ import QtQuick
 import QtQuick.Layouts
 import QtQuick.VirtualKeyboard
 import QtQuick.VirtualKeyboard.Components
-import "DeckWords.js" as Dictionary
-import "DeckSpelling.js" as Spelling
-import "DeckMorphData.js" as Morph
-import "DeckNext.js" as NextWords
 import "DeckPrediction.js" as Prediction
 
 KeyboardRow {
@@ -26,10 +22,13 @@ KeyboardRow {
         InputContext.cursorPosition, InputContext.anchorPosition, InputContext.surroundingText)
     readonly property var wordContext: blocked && !searchQuery ? null : Prediction.context(
         InputContext.surroundingText, InputContext.cursorPosition, InputContext.locale)
-    readonly property var choices: Prediction.choices(
-        wordContext, Dictionary.words, NextWords.bigram, NextWords.trigram,
-        blocked ? [] : personal.words, Spelling.spelling, Morph.model, NextWords.suffix,
-        Prediction.canAppendSpace(InputContext.surroundingText, InputContext.cursorPosition))
+    property DeckSuggestions suggestions: DeckSuggestions {
+        context: row.wordContext
+        active: row.visible
+        personal: row.blocked ? [] : row.personalization.words
+        atEnd: Prediction.canAppendSpace(InputContext.surroundingText, InputContext.cursorPosition)
+    }
+    readonly property var choices: suggestions.choices
     readonly property var candidates: choices.words
 
     property DeckPersonal personalization: DeckPersonal {

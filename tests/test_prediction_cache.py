@@ -1,7 +1,6 @@
 """Regenerating a keyboard layout must use the model from the current installation."""
 import contextlib
 import gzip
-import importlib.util
 import io
 import json
 import os
@@ -10,20 +9,17 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+if __package__:
+    from . import reference_index as reference
+else:
+    import reference_index as reference
+
 
 class PredictionCacheTests(unittest.TestCase):
-    def load_keyboard(self, directory):
-        source = Path(__file__).resolve().parents[1] / "src" / "keyboard.py"
-        spec = importlib.util.spec_from_file_location("decktil_layout", source)
-        keyboard = importlib.util.module_from_spec(spec)
-        with patch.dict(os.environ, XDG_RUNTIME_DIR=directory):
-            spec.loader.exec_module(keyboard)
-        return keyboard
-
     def test_word_list_failure_keeps_keys_usable_and_recovers(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            keyboard = self.load_keyboard(directory)
+            keyboard = reference.load_keyboard(directory)
             source = root / "en.txt.gz"
             index, spelling = root / "DeckWords.js", root / "DeckSpelling.js"
             for payload in (None, b"broken", gzip.compress(b"hello\n")[:-4], gzip.compress(b"\xff")):
@@ -31,18 +27,38 @@ class PredictionCacheTests(unittest.TestCase):
                     if payload is not None:
                         source.write_bytes(payload)
                     with contextlib.redirect_stderr(io.StringIO()):
-                        keyboard.write_completions(index, source, spelling)
+                        reference.write_completions(keyboard, index, source, spelling)
                     self.assertIn("var words = {}", index.read_text())
                     self.assertIn("var spelling = {}", spelling.read_text())
             source.write_bytes(gzip.compress(b"hello\n"))
-            keyboard.write_completions(index, source, spelling)
+            reference.write_completions(keyboard, index, source, spelling)
             self.assertIn("hello", index.read_text())
             self.assertIn('"llo":1', spelling.read_text())
+
+    def test_worker_refreshes_both_indexes_with_unchanged_archive_timestamp(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            keyboard = reference.load_keyboard(directory)
+            for name in ("DeckPrediction.js", "DeckGrammar.js", "DeckWorker.js"):
+                (root / name).write_bytes(keyboard.DELEGATE.with_name(name).read_bytes())
+            keyboard.DELEGATE = root / "DeckSelector.qml"
+            words = root / "words"
+            words.mkdir()
+            (words / "en-next.json.gz").write_bytes(gzip.compress(b'{"format":1,"bigram":{},"trigram":{}}'))
+            source = words / "en.txt.gz"
+            for word, other in (("quartz", "quarts"), ("quarts", "quartz")):
+                source.write_bytes(gzip.compress((word + "\n").encode(), mtime=0))
+                os.utime(source, ns=(0, 0))
+                keyboard.write_worker(root, "en", False)
+                for name in ("DeckData.mjs", "DeckQuick.js"):
+                    data = (root / name).read_text()
+                    self.assertIn(word, data)
+                    self.assertNotIn(other, data)
 
     def test_distinct_models_with_same_archive_timestamp(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            keyboard = self.load_keyboard(directory)
+            keyboard = reference.load_keyboard(directory)
             dictionary, phrases, morphology = (root / name for name in ("words.gz", "next.gz", "morph.gz"))
             indexes = [root / name for name in ("words.js", "spelling.js", "next.js", "morph.js")]
             for letter in ("a", "b"):
@@ -54,9 +70,9 @@ class PredictionCacheTests(unittest.TestCase):
                 for path, content in models:
                     path.write_bytes(gzip.compress(content.encode(), mtime=0))
                     os.utime(path, ns=(0, 0))
-                keyboard.write_completions(indexes[0], dictionary, indexes[1])
-                keyboard.write_predictions(indexes[2], phrases)
-                keyboard.write_morphology(indexes[3], morphology)
+                reference.write_completions(keyboard, indexes[0], dictionary, indexes[1])
+                reference.write_predictions(keyboard, indexes[2], phrases)
+                reference.write_morphology(keyboard, indexes[3], morphology)
                 self.assertIn("de" + letter + "ck", indexes[0].read_text())
                 self.assertIn(letter + "ck", indexes[1].read_text())
                 self.assertIn('["' + letter + '"]', indexes[2].read_text())
@@ -66,22 +82,22 @@ class PredictionCacheTests(unittest.TestCase):
     def test_corrupt_generated_data_is_rebuilt_from_a_healthy_source(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            keyboard = self.load_keyboard(directory)
+            keyboard = reference.load_keyboard(directory)
             dictionary = root / "words.gz"
             dictionary.write_bytes(gzip.compress(b"hello\nhey\n"))
             index, spelling = root / "words.js", root / "spelling.js"
-            keyboard.write_completions(index, dictionary, spelling)
+            reference.write_completions(keyboard, index, dictionary, spelling)
             original = index.read_bytes()
             for damaged in (original.split(b"var words")[0], original.replace(b"hello", b"hellx"),
                             b"\xff", spelling.read_bytes()):
                 with self.subTest(damaged=damaged[:32]):
                     index.write_bytes(damaged)
-                    keyboard.write_completions(index, dictionary, spelling)
+                    reference.write_completions(keyboard, index, dictionary, spelling)
                     self.assertEqual(index.read_bytes(), original)
 
     def test_only_alphabet_and_period_keys_gain_the_alternates_menu(self):
         with tempfile.TemporaryDirectory() as directory:
-            keyboard = self.load_keyboard(directory)
+            keyboard = reference.load_keyboard(directory)
             layout = '''import QtQuick
 KeyboardLayout {
     KeyboardRow {
@@ -116,7 +132,7 @@ KeyboardLayout {
     def test_paste_stays_next_to_hide_on_each_page_and_preserves_suggestions(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            keyboard = self.load_keyboard(directory)
+            keyboard = reference.load_keyboard(directory)
             keyboard.SYSTEM = root / "system"
             language = keyboard.SYSTEM / "fallback"
             language.mkdir(parents=True)
@@ -128,12 +144,12 @@ KeyboardLayout {
             for gaming in (False, True):
                 with self.subTest(gaming=gaming):
                     keyboard.layout_root = root / ("game" if gaming else "desktop")
-                    with (patch.object(keyboard, "trackpad_scale", return_value=1),
-                          patch.object(keyboard, "write_predictions"), patch.object(keyboard, "write_completions"),
-                          patch.object(keyboard, "write_morphology")):
+                    with patch.object(keyboard, "trackpad_scale", return_value=1):
                         keyboard.generate_layouts(gaming=gaming)
                     output = keyboard.layout_root / language.name
-                    self.assertTrue((output / "DeckPasteKey.qml").is_file())
+                    for component in ("DeckPasteKey.qml", "DeckSuggestions.qml", "DeckQuick.js",
+                                      "DeckData.mjs", "DeckWorker.mjs"):
+                        self.assertTrue((output / component).is_file(), component)
                     for name, pages in (("main.qml", 1), ("digitless.qml", 1), ("symbols.qml", 2)):
                         body = (output / name).read_text()
                         self.assertEqual(body.count("DeckPasteKey {"), pages)
@@ -148,12 +164,12 @@ KeyboardLayout {
     def test_morphology_cache_and_language_fallback(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            keyboard = self.load_keyboard(directory)
+            keyboard = reference.load_keyboard(directory)
             source, index = root / "ru-morph.json.gz", root / "DeckMorphData.js"
             def build(families, stamp):
                 source.write_bytes(gzip.compress(json.dumps({"format": 1, "families": families}).encode()))
                 os.utime(source, ns=(stamp, stamp))
-                keyboard.write_morphology(index, source)
+                reference.write_morphology(keyboard, index, source)
                 payload = index.read_text().split("JSON.parse(", 1)[1].rstrip().removesuffix(")")
                 return json.loads(json.loads(payload))
 
@@ -161,39 +177,39 @@ KeyboardLayout {
                      ["граф", "NOUN", [["графы", 1, 0, 2]]]]
             self.assertEqual(build(forms, 2_000_000_000)["byWord"]["графы"], [0, 1])
             with patch.object(gzip, "open", side_effect=AssertionError("cache missed")):
-                keyboard.write_morphology(index, source)
+                reference.write_morphology(keyboard, index, source)
             self.assertEqual(build(forms[:1], 1_000_000_000)["byWord"]["графы"], [0])
             source.write_bytes(b"broken")
             with contextlib.redirect_stderr(io.StringIO()):
-                keyboard.write_morphology(index, source)
+                reference.write_morphology(keyboard, index, source)
             self.assertIn("var model = null", index.read_text())
             source.unlink()
-            keyboard.write_morphology(index, None)  # English and fallback layouts
+            reference.write_morphology(keyboard, index, None)  # English and fallback layouts
             self.assertIn("var model = null", index.read_text())
 
     def test_replacing_dictionary_with_older_archive(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            keyboard = self.load_keyboard(directory)
+            keyboard = reference.load_keyboard(directory)
             source, index = root / "ru.txt.gz", root / "DeckWords.js"
             for stamp, words in [(2_000_000_000, ["слово"]), (1_000_000_000, ["слово", "сленг"])]:
                 source.write_bytes(gzip.compress(("\n".join(words) + "\n").encode()))
                 os.utime(source, ns=(stamp, stamp))
-                keyboard.write_completions(index, source)
+                reference.write_completions(keyboard, index, source)
                 self.assertEqual(json.loads(index.read_text().split(" = ", 1)[1]), {"с": words, "сл": words})
             with patch.object(gzip, "open", side_effect=AssertionError("cache was not reused")):
-                keyboard.write_completions(index, source)
+                reference.write_completions(keyboard, index, source)
 
     def test_legacy_index_replaced_despite_unchanged_dictionary(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            keyboard = self.load_keyboard(directory)
+            keyboard = reference.load_keyboard(directory)
             dictionary, index = root / "en.txt.gz", root / "DeckWords.js"
             dictionary.write_bytes(gzip.compress(b"him\nhere\nhello\nhow\nhave\n"))
             index.write_text('.pragma library\nvar words = {"he":["here","hello"]}\n')
             stamp = dictionary.stat().st_mtime_ns
             os.utime(index, ns=(stamp, stamp))
-            keyboard.write_completions(index, dictionary)
+            reference.write_completions(keyboard, index, dictionary)
             words = json.loads(index.read_text().split(" = ", 1)[1])
             self.assertEqual(words["h"][:3], ["hello", "how", "have"])
             self.assertEqual(words["he"], ["here", "hello"])
@@ -202,21 +218,21 @@ KeyboardLayout {
     def test_add_spelling_index_to_previous_install_then_roll_back(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            keyboard = self.load_keyboard(directory)
+            keyboard = reference.load_keyboard(directory)
             source, index, spelling = root / "ru.txt.gz", root / "DeckWords.js", root / "DeckSpelling.js"
             source.write_bytes(gzip.compress("дом\nда\nдомик\nслово\n".encode()))
             os.utime(source, ns=(2_000_000_000, 2_000_000_000))
-            keyboard.write_completions(index, source)
+            reference.write_completions(keyboard, index, source)
             # The old prefix cache is already up to date. The new spelling cache must be built.
-            keyboard.write_completions(index, source, spelling)
+            reference.write_completions(keyboard, index, source, spelling)
             self.assertEqual(json.loads(spelling.read_text().split(" = ", 1)[1]),
                              {"до": {"м": 1, "мик": 3}, "да": {"": 2}, "сл": {"ово": 4}})
             with patch.object(gzip, "open", side_effect=AssertionError("reopened dictionary")):
-                keyboard.write_completions(index, source, spelling)
+                reference.write_completions(keyboard, index, source, spelling)
 
             source.write_bytes(gzip.compress("домик\nдом\n".encode()))
             os.utime(source, ns=(1_000_000_000, 1_000_000_000))
-            keyboard.write_completions(index, source, spelling)
+            reference.write_completions(keyboard, index, source, spelling)
             self.assertEqual(json.loads(spelling.read_text().split(" = ", 1)[1]),
                              {"до": {"мик": 1, "м": 2}})
             self.assertEqual(json.loads(index.read_text().split(" = ", 1)[1]), {"д": ["домик", "дом"], "до": ["домик", "дом"]})
@@ -224,7 +240,7 @@ KeyboardLayout {
     def test_replacement_and_missing_model(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            keyboard = self.load_keyboard(directory)
+            keyboard = reference.load_keyboard(directory)
             model, index = root / "ru-next.json.gz", root / "DeckNext.js"
 
             def generate(word, stamp, suffix=None):
@@ -233,7 +249,7 @@ KeyboardLayout {
                     data["suffix"] = suffix
                 model.write_bytes(gzip.compress(json.dumps(data, ensure_ascii=False).encode()))
                 os.utime(model, ns=(stamp, stamp))
-                keyboard.write_predictions(index, model)
+                reference.write_predictions(keyboard, index, model)
 
             # Old installations can have a valid timestamp and no suffix export.
             index.write_text(".pragma library\nvar bigram = {}\nvar trigram = {}\n")
@@ -246,10 +262,10 @@ KeyboardLayout {
             self.assertIn('"доброе":["дело"]', index.read_text())
             self.assertNotIn("утро", index.read_text())
             with patch.object(gzip, "open", side_effect=AssertionError("cache was not reused")):
-                keyboard.write_predictions(index, model)
+                reference.write_predictions(keyboard, index, model)
             model.unlink()
             with contextlib.redirect_stderr(io.StringIO()):
-                keyboard.write_predictions(index, model)
+                reference.write_predictions(keyboard, index, model)
             self.assertIn("var bigram = {}", index.read_text())
             self.assertIn("var trigram = {}", index.read_text())
             self.assertIn("var suffix = {}", index.read_text())

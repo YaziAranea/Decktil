@@ -38,7 +38,7 @@ ABSENT = "__deck_plasma_unset__"
 RUNTIME_FILES = ("bridge.py", "clipboard_text.py", "chord.py", "profile.py", "keyboard.py", "haptics.py", "personal.py",
                  "popup.py", "suppress-steam-osk.js", "field_return.py", "browser-field-return.js", "DeckSelector.qml", "DeckWordRow.qml", "DeckGameWordRow.qml",
                  "appearance.py", "DeckAppearance.qml", "DeckPalette.qml", "DeckAlternates.js", "DeckHold.qml", "DeckKeyHint.qml",
-                 "DeckPrediction.js", "DeckGrammar.js", "DeckLearning.js", "DeckPersonal.qml", "DeckNumberRow.qml", "DeckPasteKey.qml",
+                 "DeckPrediction.js", "DeckGrammar.js", "DeckSuggestions.qml", "DeckWorker.js", "DeckLearning.js", "DeckPersonal.qml", "DeckNumberRow.qml", "DeckPasteKey.qml",
                  "words/ru.txt.gz", "words/en.txt.gz", "words/ru-morph.json.gz",
                  "words/ru-next.json.gz", "words/en-next.json.gz", "words/NOTICE.md")
 
@@ -684,6 +684,8 @@ def runtime_changes(state):
 # The second bridge hash and the two field-return hashes identify the tested
 # pre-release build that preceded the final KWin script lifecycle fix.
 MANUAL_BASELINES = {
+    "DeckSuggestions.qml": {None},
+    "DeckWorker.js": {None},
     "popup.py": {"fceb75d775384e952332ddc9edcd62a0a29720fc0a3cd8f35e69c448ff1b2147"},
     "haptics.py": {"05a4e9b9d3e898c358f864a77048c6baf0a3b107fe26e842ec2381140c73be50"},
     "DeckHold.qml": {"951da631d97dc1a48fc4b875649a5a0cd11d9cdf088b58fadb575e24f74467ae"},
@@ -706,7 +708,8 @@ MANUAL_BASELINES = {
                   "0d8e428f0a274678b19f3380c41b5d6512823b09771e61adbd6fa8bef8be023f",
                   "ae15a10f82cb2bc43100fee0ceea2dc840225293b5a3a09fcfe25cb77baeaa76",
                   "929c810fc4d5d9783f1a84b601a78b79b51ff5ec39038608cee5021d0f696966",
-                  "0011fb687fd360bdd33ad6ad0790889befceeba21af8ab7df7c837bb9ed059c6"},
+                  "0011fb687fd360bdd33ad6ad0790889befceeba21af8ab7df7c837bb9ed059c6",
+                  "4f8c552c2876086b851b9a85d31b73b83a7a6ac34db80f8b1c705d1f58d746e3"},
     "chord.py": {"15faef7fe5a065b4258474d7ffd13dc65985f622533bff9e50a1f8268c4f9e71"},
     "field_return.py": {"b67f64ed57287e1ef39edc9c1b1c684917e89a31869b95ca0b308d14c49ca085",
                         "e78858ba9c481c4f5df3bf458bd925e6b6406c265f758dd55fec5bf06f7610ec",
@@ -727,10 +730,12 @@ MANUAL_BASELINES = {
                     "341e0627c2b890fb601377aa102c5c1b3334ef12f3cf1f7d8b98a0029157a5d6",
                     "a64b79391cb01087bb28b4d61021a93626df0095e0f409552fadad59d1751eb6",
                     "2ce8338d3cb04a6e2ed5f63d7b62dcfd09ab00d45e28d798e16cb3e59ad43436",
-                    "0d35dfb80ff388fdedb76caa71e22de9236a92006e06b5dad10a1a242f4db6b5"},
+                    "0d35dfb80ff388fdedb76caa71e22de9236a92006e06b5dad10a1a242f4db6b5",
+                    "d7213a1658ad60d55064d772ef90a0dc09a7c443649fe19def05301c8c1667a9"},
     "DeckWordRow.qml": {"d0926b54fa704c131e0af4b3fd153fe0f140b5d159d430a56a55592242b93b2e",
                         "0616ee5748b43a52ce69168ce97add0549d2741795c8dcb76ea7769cdb8b8b19",
-                        "9e563f18f543511c7fa27a2b58adc853b0d95c6b4a6982bea074d7265feb6500"},
+                        "9e563f18f543511c7fa27a2b58adc853b0d95c6b4a6982bea074d7265feb6500",
+                        "61a573d422dff032fe33faa954f3af2d00fa40be7b56c4cb4deb897d008fd076"},
     "DeckPrediction.js": {"2feae45804194b627a509f5e70c4632751b02ebda6992b11a5d8ed5e477d014e",
                           "dc79570e198aab73dbc56549e7d8cb8bf1287cef4dfaa419d2eae7751e8516e7",
                           "53c5d3dba00cb4413a77d21042594454aadb2222662b2e636c1f2f3e9902532b"},
@@ -751,7 +756,8 @@ MANUAL_BASELINES = {
                     "1886fa6bef526fe127d3fcbe93a0bfb0f4b9f2ee7a8b2e18a8b2677fb674bd71",
                     "f8165b1a13ae2db6a7c39acf1e43b9fe999607b3e0bcc39107e97e7de8f56a7c"},
     "DeckGameWordRow.qml": {"bee494a729f495237a239fa53161698f294734622d9f8860048ea6f5d18c1046",
-                            None, "c1f13df31c87907538b2b8ffdfa5bdc610aa72e9e30c956edad7cdedabcb311c"},
+                            None, "c1f13df31c87907538b2b8ffdfa5bdc610aa72e9e30c956edad7cdedabcb311c",
+                            "a45dc709383e80861745fe7c6c954f1eb0032b6e9221d9825afe5319f2eb4015"},
     "appearance.py": {"e487dd18081f238fd644bcd2aec0d68d708ffdf7d58643af8069731300b79646",
                       "7f97135379eeca20d06732f7f49d574a23e54aff5f9d4598949525ed1173b7cf",
                       "39421c4c14e411cd7504e3e65748676d0e5d8a20371d73c28cdc253e1361deb3"},
@@ -772,6 +778,12 @@ OLD_PROFILE_BLOCK = "27441fbd2a7e9d4397b9d1107ba6dc43f059fb967d7daf11b446209cac6
 OLD_PROFILE_ACTIVATION = {
     True: "82223dfaf7593490d4eb6dc3afdee07a77609251225512091694f01ba441f32a",
     False: "2ade22e964c101474c63d9fc72b0cb0f8c9b59a5266a9215e2b7e6ef86b77f81",
+}
+
+
+PROFILE_ACTIVATION_V0110 = {
+    True: "a81798fe590e365142f6203179b3d130634dbab052c7a1e61004f652a8e226db",
+    False: "2171469bac19c3767443e92e5d4147167bac2c8ede1de3efaa9c4729dd124f9c",
 }
 
 
@@ -805,7 +817,7 @@ def upgrade_manual_profile(current, wanted):
         activation = activation.replace(write_digest, b"")
     if previous == activation:
         return current
-    if digest(previous) != OLD_PROFILE_ACTIVATION[managed]:
+    if digest(previous) not in (OLD_PROFILE_ACTIVATION[managed], PROFILE_ACTIVATION_V0110[managed]):
         return None
     return current[:begin] + activation + current[end:]
 

@@ -1,12 +1,15 @@
 """Run the prediction regression cases in Qt's JavaScript engine."""
 import os
 from pathlib import Path
-import runpy
 import shutil
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+
+if __package__:
+    from . import reference_index as reference
+else:
+    import reference_index as reference
 
 
 QML = shutil.which("qml6") or shutil.which("qml") or "/usr/lib/qt6/bin/qml"
@@ -26,13 +29,13 @@ class Predictions(unittest.TestCase):
         source = Path(__file__).resolve().parents[1] / "src"
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            with patch.dict(os.environ, XDG_RUNTIME_DIR=directory):
-                keyboard = runpy.run_path(str(source / "keyboard.py"))
+            keyboard = reference.load_keyboard(directory)
             for name in ("DeckPrediction.js", "DeckGrammar.js"):
                 shutil.copyfile(source / name, root / name)
-            keyboard["write_completions"](root / "DeckWords.js", source / "words/ru.txt.gz", root / "DeckSpelling.js")
-            keyboard["write_predictions"](root / "DeckNext.js", source / "words/ru-next.json.gz")
-            keyboard["write_morphology"](root / "DeckMorphData.js", source / "words/ru-morph.json.gz")
+            reference.write_completions(keyboard, root / "DeckWords.js", source / "words/ru.txt.gz",
+                                        root / "DeckSpelling.js")
+            reference.write_predictions(keyboard, root / "DeckNext.js", source / "words/ru-next.json.gz")
+            reference.write_morphology(keyboard, root / "DeckMorphData.js", source / "words/ru-morph.json.gz")
             case = root / "grammar.qml"
             shutil.copyfile(Path(__file__).with_name(case.name), case)
             self.run_case(case)

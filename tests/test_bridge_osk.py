@@ -315,6 +315,97 @@ class DesktopOskHandoff(unittest.TestCase):
         a.poll_desktop_actions()
         self.assertEqual(start.call_args.args[0][-2:], ["enter-after-osk", "10"])
 
+    def test_both_pointers_move_before_pin_without_committing_held_presses(self):
+        a = self.adapter
+        a.job, a.panel_epoch, a.retry, a.enter_error = None, 0, 0, ""
+        a.ready, a.verified_pin, a.game_running = False, None, False
+        a.chord.stock_open = True
+        start = self.enterContext(patch.object(bridge.subprocess, "Popen"))
+        timeout = self.enterContext(patch.object(bridge.GLib, "timeout_add"))
+        job = start.return_value
+        job.poll.return_value = job.returncode = 0
+        job.communicate.return_value = (None, "")
+        read, write = os.pipe2(os.O_NONBLOCK)
+        self.addCleanup(os.close, read)
+        self.addCleanup(os.close, write)
+
+        def sample(x, held=True, touches=3):
+            packet = bytearray(64)
+            packet[:4] = bytes((1, 0, 9, 64))
+            packet[10] = (touches << 3) | (2 if held else 0)  # Left pad click.
+            struct.pack_into("<hhhh", packet, 16, x, -800, -x, 900)
+            struct.pack_into("<HH", packet, 44, 0, 12000 if held else 0)  # R2.
+            struct.pack_into("<HH", packet, 56, 2800 if held else 0, 0)
+            os.write(write, packet)
+            self.clock.return_value += .02
+            a.read_reports(read, GLib.IO_IN)
+
+        a.sync_profile()
+        start.assert_not_called()
+        sample(900)
+        self.assertEqual(a.Frame.call_args.args[:9], (900, -800, -900, 900, 3, 0, 0, 0, 0))
+        sample(0, False, 0)
+        self.assertEqual(a.Frame.call_args.args[:9], (0,) * 9)
+        a.chord.stock_open = False
+        a.poll_desktop_actions()
+        start.assert_called_once()
+        sample(4000)
+        self.assertEqual(a.Frame.call_args.args[:9], (4000, -800, -4000, 900, 3, 0, 0, 0, 0))
+        self.assertFalse(a.recent_frames)
+        serial = a.Frame.call_args.args[9]
+        timeout.call_args.args[1]()
+        self.assertTrue(a.ready)
+        self.assertFalse(a.profile_waiting)
+        a.Feedback(serial, 3, 3)
+        a.feedback.play.assert_not_called()
+        sample(4000)
+        sample(4000, False)
+        self.assertFalse(any(row.args[5] for row in a.Frame.call_args_list))
+        sample(4000)
+        sample(4000)
+        self.assertEqual([row.args[5] for row in a.Frame.call_args_list if row.args[5]], [3])
+
+    def test_preview_never_routes_when_closing_hidden_locked_in_game_or_displaced(self):
+        a = self.adapter
+        a.ready, a.verified_pin, a.profile_waiting = False, None, True
+        report = self.physical_reports()
+        for obj, prop, value in ((a, "visible", False), (a, "locked", True),
+                                 (a, "in_game", True), (a.chord, "stage", "dismiss"),
+                                 (a, "verified_pin", {"pid": 42, "index": 7})):
+            with self.subTest(prop=prop), patch.object(obj, prop, value):
+                report(pad=True)
+                a.Frame.assert_not_called()
+        report(pad=True)
+        self.assertEqual(a.Frame.call_args.args[4:7], (1, 0, 0))
+        report(b=True, pad=True)
+        self.assertEqual(a.Frame.call_args.args, (0,) * 10)
+
+    def test_first_failed_pin_retries_on_fast_poll_and_persistent_failures_back_off(self):
+        a = self.adapter
+        a.job, a.panel_epoch, a.retry, a.enter_error = None, 0, 0, ""
+        a.ready, a.verified_pin, a.game_running = False, None, False
+        a.chord.last_desktop_osk = None
+        start = self.enterContext(patch.object(bridge.subprocess, "Popen"))
+        timeout = self.enterContext(patch.object(bridge.GLib, "timeout_add"))
+        job = start.return_value
+        job.poll.return_value = job.returncode = 1
+        job.communicate.return_value = (None, "Steam changed profiles")
+        a.sync_profile()
+        timeout.call_args.args[1]()
+        self.clock.return_value += .09
+        a.poll_desktop_actions()
+        start.assert_called_once()
+        self.clock.return_value += .045
+        a.poll_desktop_actions()
+        self.assertEqual(start.call_count, 2)
+        timeout.call_args.args[1]()
+        self.clock.return_value += .5
+        a.poll_desktop_actions()
+        self.assertEqual(start.call_count, 2)
+        self.clock.return_value += .51
+        a.poll_desktop_actions()
+        self.assertEqual(start.call_count, 3)
+
     def test_failed_enter_after_hide_requests_immediate_release(self):
         a = self.adapter
         a.job, a.panel_epoch, a.retry, a.enter_error = None, 0, 0, ""
