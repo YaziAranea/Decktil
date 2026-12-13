@@ -36,6 +36,7 @@ class DesktopOskHandoff(unittest.TestCase):
         a.CodexPanelLimitChanged = Mock()
         a.profile_open_after = 0.0
         a.profile_waiting = False
+        a.preview_released_at = None
         a.ready = a.visible = True
         a.locked = a.in_game = False
         a.chord = Mock(last_desktop_osk=10, stage=None, armed=False, stock_open=False, echo_until=0,
@@ -276,16 +277,16 @@ class DesktopOskHandoff(unittest.TestCase):
         a.visibility()  # HID opened Plasma before the Steam OSK log arrived.
         start.assert_not_called()
         self.assertTrue(a.profile_waiting)
-        self.clock.return_value = 10.08
-        a.chord.last_desktop_osk = 10.08
+        self.clock.return_value = 10.04
+        a.chord.last_desktop_osk = 10.04
         a.chord.stock_open = True
         a.poll_desktop_actions()
-        self.clock.return_value = 10.29
+        self.clock.return_value = 10.09
         a.poll_desktop_actions()  # No pin while Steam's own popup is still open.
         start.assert_not_called()
         a.chord.stock_open = False
         a.poll_desktop_actions()
-        self.assertEqual(start.call_args.args[0][-2:], ["enter-after-osk", "10.08"])
+        self.assertEqual(start.call_args.args[0][-2:], ["enter-after-osk", "10.04"])
         timeout.call_args.args[1]()
         self.assertTrue(a.can_route())
 
@@ -364,6 +365,31 @@ class DesktopOskHandoff(unittest.TestCase):
         sample(4000)
         sample(4000)
         self.assertEqual([row.args[5] for row in a.Frame.call_args_list if row.args[5]], [3])
+
+    def test_first_live_report_can_click_only_after_a_recent_neutral_sample(self):
+        a = self.adapter
+        a.game_running = False
+        report = self.physical_reports()
+        start = self.enterContext(patch.object(bridge.subprocess, "Popen"))
+        timeout = self.enterContext(patch.object(bridge.GLib, "timeout_add"))
+        job = start.return_value
+        job.poll.return_value = job.returncode = 0
+        job.communicate.return_value = (None, "")
+        for held, age, presses in ((False, .004, [1]), (True, .004, []), (False, .10, [])):
+            with self.subTest(held=held, age=age):
+                a.stop_input()
+                a.job, a.panel_epoch, a.retry, a.enter_error = None, 0, 0, ""
+                a.sync_profile()
+                report()
+                report(pad=held)
+                self.clock.return_value += age
+                timeout.call_args.args[1]()
+                self.assertTrue(a.ready)
+                a.Frame.reset_mock()
+                report(pad=True)
+                report(pad=True)
+                report()
+                self.assertEqual([c.args[5] for c in a.Frame.call_args_list if c.args[5]], presses)
 
     def test_preview_never_routes_when_closing_hidden_locked_in_game_or_displaced(self):
         a = self.adapter

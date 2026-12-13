@@ -32,8 +32,9 @@ VK = "org.kde.kwin.VirtualKeyboard"
 log = logging.getLogger("deck-plasma-keyboard")
 PRESS_SAMPLE_SECONDS = .008
 OSK_INPUT_SECONDS = 1.2
-PROFILE_SETTLE_SECONDS = .20
-PROFILE_OSK_GRACE_SECONDS = .80
+PROFILE_SETTLE_SECONDS = .045
+PROFILE_OSK_GRACE_SECONDS = .50
+PREVIEW_RELEASE_SECONDS = .025
 ERASE_BUTTON = 16  # Frame bit reserved for physical X on an open panel.
 
 
@@ -109,6 +110,7 @@ class Bridge(dbus.service.Object):
         self.retry = 0.0
         self.profile_open_after = 0.0
         self.profile_waiting = False
+        self.preview_released_at = None
         self.next_mouse_check = 0.0
         self.enter_error = ""
         self.last_frame = None
@@ -315,6 +317,7 @@ class Bridge(dbus.service.Object):
         if self.last_frame is not None:
             self.Frame(0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
         self.last_frame = self.last_down = None
+        self.preview_released_at = None
         self.recent_frames.clear()
         self.force_samples = [None, None]
         for timer in self.click_timers:
@@ -438,7 +441,12 @@ class Bridge(dbus.service.Object):
                     self.cancel_erase()
                     self.last_down = None
                     if not self.visible or closing or not self.profile_waiting or self.verified_pin is not None:
+                        self.preview_released_at = None
                         continue
+                    # A recent all-up report can establish a baseline for the
+                    # first live edge. Never store or replay an unverified tap.
+                    held = (report[10] & 6) or trigger_mask(report, 3)
+                    self.preview_released_at = None if held else time.monotonic()
                 touches = ((report[10] >> 3) & 3) if route_pads or preview else 0
                 if preview and not touches and (self.last_frame is None or not self.last_frame[4]):
                     continue
@@ -568,13 +576,11 @@ class Bridge(dbus.service.Object):
                 return
             stamp = self.chord.last_desktop_osk
             # HID can open Plasma first; Steam may then briefly take profile
-            # 769 for its own keyboard. Let that round trip settle before
-            # suppressing the Desktop pad bindings. Bound a delayed/lost close
-            # event so Steam cannot indefinitely prevent both pads from typing.
+            # 769 for its own keyboard. Wait a single poll for its opening,
+            # then proceed as soon as it closes. Bound a lost close event.
             acquire_after = self.profile_open_after
-            if stamp is not None:
-                delay = PROFILE_OSK_GRACE_SECONDS if self.chord.stock_open else PROFILE_SETTLE_SECONDS
-                acquire_after = max(acquire_after, stamp + delay)
+            if stamp is not None and self.chord.stock_open:
+                acquire_after = max(acquire_after, stamp + PROFILE_OSK_GRACE_SECONDS)
             if now < acquire_after:
                 return
             if stamp and now - stamp <= 4:
@@ -613,9 +619,14 @@ class Bridge(dbus.service.Object):
                     retry_delay = .12 if first_failure or action[0] == "enter-after-osk" else 1
                     self.retry = time.monotonic() + retry_delay if error else 0.0
                 if self.ready and not continuing:
-                    self.last_down = self.last_frame = None
+                    now = time.monotonic()
+                    released = self.preview_released_at
+                    self.preview_released_at = None
+                    self.last_down = 0 if released is not None and 0 <= now - released <= PREVIEW_RELEASE_SECONDS else None
+                    self.last_frame = None
                     self.feedback.begin()
-                    log.info("Deck input active for Plasma Keyboard")
+                    opened = self.profile_open_after - PROFILE_SETTLE_SECONDS
+                    log.info("Deck input active for Plasma Keyboard (%.0f ms after show)", (now - opened) * 1000)
             # Attach, detach, or a quick hide/show can overtake a Steam
             # profile operation. Apply the latest request on completion.
             # An enter that failed can still have selected its helper before
@@ -624,7 +635,7 @@ class Bridge(dbus.service.Object):
                     self.panel_epoch != epoch or not self.visible or self.locked):
                 self.sync_profile()
             return GLib.SOURCE_REMOVE
-        GLib.timeout_add(40, complete)
+        GLib.timeout_add(12, complete)
 
     def mouse_profile_stranded(self):
         now = time.monotonic()

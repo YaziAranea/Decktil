@@ -211,12 +211,62 @@ class ProfileRecovery(unittest.TestCase):
     def test_stuck_desktop_osk_releases_before_the_normal_activation_timeout(self):
         with patch.object(profile, "recent_log", side_effect=lambda _: self.log(profile.DESKTOP)), \
                 patch.object(profile, "active_app", return_value=profile.STEAM_UI), \
-                patch.object(profile, "wait_for", side_effect=[False, True]) as wait:
+                patch.object(profile, "wait_for", side_effect=[False, False, True]) as wait:
             with self.assertRaisesRegex(RuntimeError, "did not activate"):
                 profile.enter(9.5)
-        self.assertEqual(wait.call_args_list, [call(2, profile.KEYBOARD, .32), call(2, profile.DESKTOP, .18)])
-        self.assertEqual(self.force.call_args_list, [call(profile.KEYBOARD), call(0)])
+        self.assertEqual(wait.call_args_list, [call(2, profile.KEYBOARD, .08), call(2, profile.KEYBOARD, .24),
+                                              call(2, profile.DESKTOP, .18)])
+        self.assertEqual(self.force.call_args_list, [call(profile.KEYBOARD), call(profile.KEYBOARD), call(0)])
         self.assertFalse(self.state.exists())
+
+    def test_osk_opens_during_activation_and_closes_after_the_first_poll(self):
+        # The native keyboard swallows the first URL, then closes leaving
+        # 769 forced. There was no OSK timestamp when the bridge started us.
+        current = profile.DESKTOP
+        closed = False
+        def force(app):
+            nonlocal current
+            self.assertEqual(app, profile.KEYBOARD)
+            current = profile.KEYBOARD if closed else profile.STEAM_UI
+        def logs(_):
+            rows = self.log(profile.DESKTOP)
+            return rows if closed else rows[3:]
+        def wait(index, app, timeout):
+            nonlocal closed
+            if current == app:
+                return True
+            closed = wait_for.call_count >= 2
+            return False
+        self.force.side_effect = force
+        with patch.object(profile, "recent_log", side_effect=logs), \
+                patch.object(profile, "active_app", side_effect=lambda _: current), \
+                patch.object(profile, "wait_for", side_effect=wait) as wait_for:
+            profile.enter()
+        self.assertEqual(self.force.call_args_list, [call(profile.KEYBOARD)] * 2)
+        self.assertEqual(wait_for.call_count, 3)
+        self.assertLess(sum(c.args[2] for c in wait_for.call_args_list[:2]), .3)
+        self.assertTrue(self.state.is_file())
+
+    def test_late_osk_cannot_retry_into_a_game_foreign_window_or_other_controller(self):
+        for change in ("game", "pid", "source", "focus", "foreground", "unclosed"):
+            with self.subTest(change=change):
+                self.force.reset_mock()
+                state = {"pid": 99, "index": 2}
+                source = self.root / "desktop.vdf"
+                rows = self.log(profile.DESKTOP)
+                if change == "focus":
+                    rows = self.log(profile.DESKTOP, ["OnFocusWindowChanged to window type: k_EWindowTypeGamepadUI, AppID 769"])
+                if change == "unclosed":
+                    rows = rows[3:]
+                self.foreground.return_value.stdout = "steam" if change == "foreground" else "(null)"
+                with patch.object(profile, "active_app", return_value=profile.STEAM_UI), \
+                        patch.object(profile, "recent_log", return_value=rows), \
+                        patch.object(profile, "running_game", return_value=change == "game"), \
+                        patch.object(profile, "steam_pid", return_value=100 if change == "pid" else 99), \
+                        patch.object(profile, "desktop_source", return_value=(7 if change == "source" else 2, source)), \
+                        patch.object(profile, "wait_for", return_value=False):
+                    self.assertFalse(profile.activate_keyboard(state, source, None, False))
+                self.force.assert_called_once_with(profile.KEYBOARD)
 
     def test_osk_already_released_keeps_remaining_activation_budget(self):
         with patch.object(profile, "recent_log", side_effect=lambda _: self.log(profile.DESKTOP)), \
@@ -224,7 +274,7 @@ class ProfileRecovery(unittest.TestCase):
                                                                profile.KEYBOARD]), \
                 patch.object(profile, "wait_for", side_effect=[False, True]) as wait:
             profile.enter(9.5)
-        self.assertEqual(wait.call_args_list, [call(2, profile.KEYBOARD, .32), call(2, profile.KEYBOARD, 1.28)])
+        self.assertEqual(wait.call_args_list, [call(2, profile.KEYBOARD, .08)] * 2)
         self.force.assert_called_once_with(profile.KEYBOARD)
 
     def test_wrong_event_editor_or_lease_does_not_take_steam_controls(self):

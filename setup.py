@@ -709,7 +709,8 @@ MANUAL_BASELINES = {
                   "ae15a10f82cb2bc43100fee0ceea2dc840225293b5a3a09fcfe25cb77baeaa76",
                   "929c810fc4d5d9783f1a84b601a78b79b51ff5ec39038608cee5021d0f696966",
                   "0011fb687fd360bdd33ad6ad0790889befceeba21af8ab7df7c837bb9ed059c6",
-                  "4f8c552c2876086b851b9a85d31b73b83a7a6ac34db80f8b1c705d1f58d746e3"},
+                  "4f8c552c2876086b851b9a85d31b73b83a7a6ac34db80f8b1c705d1f58d746e3",
+                  "6c5f21c6d9891896a491e8124d9b20d34428d3abcc6822cb368fcd3e625a4138"},
     "chord.py": {"15faef7fe5a065b4258474d7ffd13dc65985f622533bff9e50a1f8268c4f9e71"},
     "field_return.py": {"b67f64ed57287e1ef39edc9c1b1c684917e89a31869b95ca0b308d14c49ca085",
                         "e78858ba9c481c4f5df3bf458bd925e6b6406c265f758dd55fec5bf06f7610ec",
@@ -787,6 +788,12 @@ PROFILE_ACTIVATION_V0110 = {
 }
 
 
+PROFILE_ACTIVATION_V0111 = {
+    True: "959b8c5dfb171a7ea6c8bd0bcd1203b345b19d661385adf0dc7f367843c8ccbf",
+    False: "07be09f2699f86170f54e69762b6af63f435578c4a2cd1595f8ad718565e4fe0",
+}
+
+
 def upgrade_manual_profile(current, wanted):
     if current is None:
         return None
@@ -817,7 +824,8 @@ def upgrade_manual_profile(current, wanted):
         activation = activation.replace(write_digest, b"")
     if previous == activation:
         return current
-    if digest(previous) not in (OLD_PROFILE_ACTIVATION[managed], PROFILE_ACTIVATION_V0110[managed]):
+    known = (OLD_PROFILE_ACTIVATION, PROFILE_ACTIVATION_V0110, PROFILE_ACTIVATION_V0111)
+    if digest(previous) not in {version[managed] for version in known}:
         return None
     return current[:begin] + activation + current[end:]
 

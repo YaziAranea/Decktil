@@ -428,19 +428,7 @@ def enter(event_at=None):
             fd = watch_refresh()
         state = {"index": index, "pid": pid}
         atomic_text(STATE, json.dumps(state))
-        force(KEYBOARD)
-        # A closed native OSK can leave Steam pinned to its 769 profile.
-        # If that same displacement persists, let release() restore Desktop
-        # promptly. Keep the full activation budget for normal transitions.
-        if current == STEAM_UI:
-            activated = wait_for(index, KEYBOARD, .32)
-            if not activated and not (
-                active_app(index) == STEAM_UI and osk_displaced(index, event_at, pinned)
-            ):
-                activated = wait_for(index, KEYBOARD, 1.28)
-        else:
-            activated = wait_for(index, KEYBOARD)
-        if not activated or not valid(state):
+        if not activate_keyboard(state, source, event_at, pinned) or not valid(state):
             raise RuntimeError("Steam did not activate the Deck keyboard configuration")
         if fd is not None and not template_was_read(fd):
             raise RuntimeError("Steam did not reload the updated Deck keyboard configuration")
@@ -461,6 +449,41 @@ def enter(event_at=None):
     finally:
         if fd is not None:
             os.close(fd)
+
+
+def activate_keyboard(state, source, event_at, pinned):
+    """Retry a request swallowed by Steam's native keyboard once, after it closes."""
+    index = state["index"]
+    # A desktop request can start before the bridge receives the OSK log.
+    # This fallback only applies after enter() has verified desktop ownership.
+    observed = time.monotonic() if event_at is None else event_at
+    force(KEYBOARD)
+    # Keep the usual 1.6 s for slow activations, including a late OSK that
+    # takes ownership after the first request started from Desktop.
+    deadline = time.monotonic() + 1.6
+    for _ in range(20):
+        if wait_for(index, KEYBOARD, .08):
+            return True
+        current = active_app(index)
+        if current == KEYBOARD:
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        if current != STEAM_UI or not osk_displaced(index, observed, pinned):
+            continue
+        # The close displaced our request. Revalidate before issuing another
+        # URL, without a detour through the mouse profile or another process.
+        if steam_pid() != state["pid"] or running_game() or desktop_source() != (index, source):
+            return False
+        if active_app(index) != STEAM_UI:
+            continue
+        force(KEYBOARD)
+        if wait_for(index, KEYBOARD, .24):
+            return True
+        if active_app(index) == STEAM_UI and osk_displaced(index, observed, pinned):
+            return False
+        return wait_for(index, KEYBOARD, max(0, deadline - time.monotonic()))
+    return False
 
 
 def main():
