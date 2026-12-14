@@ -684,7 +684,8 @@ def runtime_changes(state):
 # The second bridge hash and the two field-return hashes identify the tested
 # pre-release build that preceded the final KWin script lifecycle fix.
 MANUAL_BASELINES = {
-    "trackpad_settings.py": {None},
+    "trackpad_settings.py": {None,
+                             "ea99019353d2a7b6d765ce1a8ad4c5c2301e127fd6db96591b254bba544b36b4"},
     "DeckSuggestions.qml": {None},
     "DeckWorker.js": {None},
     "popup.py": {"fceb75d775384e952332ddc9edcd62a0a29720fc0a3cd8f35e69c448ff1b2147"},
@@ -714,7 +715,8 @@ MANUAL_BASELINES = {
                   "6c5f21c6d9891896a491e8124d9b20d34428d3abcc6822cb368fcd3e625a4138",
                   "520f6ebe46207976b75f2051591ba401d33c88ec29537bf676fb52d1eb1a8004",
                   "3361f29e8a5c10394c64959717f6738ca3c41eb83248f9261dc0f0c0e76ba340",
-                  "d474e77712693c000117329cdc13a825a53b85d8d33adc22bfe69001a810d50b"},
+                  "d474e77712693c000117329cdc13a825a53b85d8d33adc22bfe69001a810d50b",
+                  "1c616ba2583bb84ac2b7b43a5197d84c6ad0e63ff784854140d4ad8995820a3e"},
     "chord.py": {"15faef7fe5a065b4258474d7ffd13dc65985f622533bff9e50a1f8268c4f9e71",
                  "9b669812600daf5f6dc857a9d79a7ca1d00359fd8774a01ffce8a6dcfb5f7082"},
     "field_return.py": {"b67f64ed57287e1ef39edc9c1b1c684917e89a31869b95ca0b308d14c49ca085",

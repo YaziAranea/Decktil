@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -119,6 +120,13 @@ def private_session(root):
     def has_text(text):
         return any(isinstance(child, Gtk.Label) and child.get_text() == text for child in children(window))
 
+    def wait_for(predicate):
+        deadline = time.monotonic() + 3
+        while not predicate():
+            assert time.monotonic() < deadline, "Pressure meter callback did not finish"
+            context.iteration(False)
+            time.sleep(.002)
+
     def check_summary(mode, provider):
         assert has_text(window.t("current_" + mode))
         keyboards = manager.session_keyboards(window.state)
@@ -185,6 +193,55 @@ def private_session(root):
     click("pressure_default")
     assert force_scale().get_value() == trackpad_settings.load() == 5
     window.language.set_active(0)
+    assert not attempts.exists() and not probe_attempts.exists()
+
+    # Keep all controller tests on the private display with synthetic peaks.
+    probes = []
+    def sample_pressure(submit, stopped):
+        assert threading.current_thread() is not threading.main_thread()
+        probes.append((submit, stopped))
+        threshold = trackpad_settings.PRESSURE_LEVELS[4].press
+        submit(threshold, threshold // 2)
+        stopped.wait(5)
+
+    with patch.object(manager.controller_recovery, "pressure_samples", sample_pressure):
+        click("back")
+        click("trackpad_help")
+        assert not probes
+        meters = [child for child in children(window) if isinstance(child, Gtk.ProgressBar)]
+        assert [b.get_name() for b in meters] == ["pressure-left", "pressure-right"]
+        assert [b.get_accessible().get_name() for b in meters] == ["Левый", "Правый"]
+        click("pressure_test")
+        wait_for(lambda: has_text(window.t("pressure_reached")))
+        assert [b.get_fraction() for b in meters] == [1., .5]
+        assert not window.pending and force_scale().is_sensitive()
+        assert window.pressure_meter.get_children()[-1] is window.pressure_meter.action
+        force_scale().set_value(9)
+        assert not has_text(window.t("pressure_reached"))
+        assert 0 < meters[1].get_fraction() < meters[0].get_fraction() < 1
+        force_scale().set_value(1)
+        assert [b.get_fraction() for b in meters] == [1., 1.]
+        click("pressure_stop")
+        assert probes[-1][1].is_set()
+        assert not any(b.get_fraction() for b in meters)
+        click("pressure_default")
+        for action in (lambda: click("back"), lambda: window.language.set_active(1), window.stop_pressure_test):
+            count = len(probes)
+            click("pressure_test")
+            wait_for(lambda: len(probes) > count)
+            action()
+            assert probes[-1][1].is_set()
+            if window.page == "choose":
+                click("trackpad_help")
+        window.language.set_active(0)
+        assert trackpad_settings.load() == 5
+    with patch.object(manager.controller_recovery, "pressure_samples", return_value=None):
+        click("pressure_test")
+        wait_for(lambda: window.pressure_meter.stopped is None)
+    denied = manager.controller_recovery.RecoveryError("permission")
+    with patch.object(manager.controller_recovery, "pressure_samples", side_effect=denied):
+        click("pressure_test")
+        wait_for(lambda: has_text(window.t("trackpad_error_permission")))
     assert not attempts.exists() and not probe_attempts.exists()
     click("trackpad_check")
     assert window.pending and has_text(window.t("trackpad_checking"))
@@ -418,7 +475,13 @@ def private_session(root):
     finish()
     assert launched == [root / "updated" / "manager.py"]
     assert (root / "downloads").read_text().splitlines() == ["install v123.4.5"] * 2
-    window.destroy()
+    with patch.object(manager.controller_recovery, "pressure_samples", sample_pressure):
+        window.navigate("trackpads")
+        count = len(probes)
+        click("pressure_test")
+        wait_for(lambda: len(probes) > count)
+        window.destroy()
+        assert probes[-1][1].is_set()
 
 
 class NativeManager(unittest.TestCase):

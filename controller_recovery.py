@@ -1,7 +1,9 @@
-"""Restart the built-in Steam Deck controller with SteamOS's model-specific reset tool."""
+"""Read-only trackpad checks and explicit SteamOS controller recovery."""
+from contextlib import closing
 import os
 from pathlib import Path
 import select
+import struct
 import subprocess
 import time
 
@@ -104,18 +106,22 @@ class TouchProbe:
                 "right": bool(self.seen & 2)}
 
 
+def _open_probe():
+    node = _input_node(_controller())
+    if not node:
+        raise RecoveryError("not_found")
+    # hidraw queues reports independently for each open descriptor.
+    return os.fdopen(os.open(node, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC),
+                     "rb", buffering=0)
+
+
 def probe_trackpads(allowed, duration=6.0):
     """Read a separate hidraw descriptor; no Steam input, resets, or device writes."""
     if not allowed():
         raise RecoveryError("probe_context")
     try:
-        node = _input_node(_controller())
-        if not node:
-            raise RecoveryError("not_found")
         probe = TouchProbe()
-        # hidraw queues reports independently for each open descriptor.
-        with os.fdopen(os.open(node, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC),
-                       "rb", buffering=0) as stream:
+        with _open_probe() as stream:
             deadline = time.monotonic() + duration
             next_check = 0.0
             while probe.seen != 3:
@@ -143,6 +149,79 @@ def probe_trackpads(allowed, duration=6.0):
         if not allowed():
             raise RecoveryError("probe_context")
         return probe.result()
+    except PermissionError:
+        raise RecoveryError("permission") from None
+    except OSError:
+        raise RecoveryError("probe_disconnected") from None
+
+
+def pressure_samples(on_sample, stopped):
+    """Publish only touch-gated peaks for 15 seconds on the manager's worker."""
+    if stopped.is_set():
+        return
+    try:
+        import dbus
+        from setup import desktop_session
+        from src import profile as steam
+    except (ImportError, OSError, ValueError, KeyError, TypeError, RuntimeError):
+        raise RecoveryError("probe_context") from None
+    if os.geteuid() == 0 or not desktop_session():
+        raise RecoveryError("probe_context")
+    try:
+        with closing(dbus.SessionBus(private=True)) as bus:
+            screen = bus.get_object("org.freedesktop.ScreenSaver", "/ScreenSaver", introspect=False)
+
+            def check_context():
+                try:
+                    if (screen.GetActive(dbus_interface="org.freedesktop.ScreenSaver", timeout=.25)
+                            or (steam.steam_pid() and steam.running_game())):
+                        raise RecoveryError("probe_context")
+                except (OSError, ValueError, dbus.DBusException):
+                    raise RecoveryError("probe_context") from None
+
+            check_context()
+            if not stopped.is_set():
+                _stream_pressure(on_sample, stopped, check_context)
+    except (dbus.DBusException, OSError):
+        raise RecoveryError("probe_context") from None
+
+
+def _stream_pressure(on_sample, stopped, check_context):
+    interval = 1 / 25
+    try:
+        with _open_probe() as stream:
+            now = time.monotonic()
+            deadline, next_sample = now + 15, now + interval
+            left = right = 0
+            while not stopped.is_set():
+                now = time.monotonic()
+                if now >= deadline:
+                    break
+                if now >= next_sample:
+                    # Fail closed before showing any measurements after a lock
+                    # or game launch. Never burst to catch up after a delay.
+                    check_context()
+                    if stopped.is_set() or time.monotonic() >= deadline:
+                        break
+                    on_sample(left, right)
+                    left = right = 0
+                    next_sample = time.monotonic() + interval
+                    continue
+                if not select.select([stream], [], [], min(next_sample, deadline) - now)[0]:
+                    continue
+                try:
+                    report = stream.read(64)
+                except BlockingIOError:
+                    continue
+                if report is None:
+                    continue
+                if not report:
+                    raise RecoveryError("probe_disconnected")
+                if len(report) == 64 and report[:4] == b"\x01\x00\x09\x40":
+                    if report[10] & 0x08:
+                        left = max(left, struct.unpack_from("<H", report, 56)[0])
+                    if report[10] & 0x10:
+                        right = max(right, struct.unpack_from("<H", report, 58)[0])
     except PermissionError:
         raise RecoveryError("permission") from None
     except OSError:

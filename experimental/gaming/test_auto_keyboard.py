@@ -10,6 +10,8 @@ from test_session import Output
 
 class AutoKeyboardTests(unittest.TestCase):
     def setUp(self):
+        # Digital-only fixtures should not inherit a developer's pressure setting.
+        self.enterContext(patch("bridge.trackpad_settings.load", return_value=5))
         self.window = Window()
         self.window.target = lambda **_: self.window.current
         self.messages = []

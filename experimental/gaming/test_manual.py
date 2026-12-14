@@ -29,6 +29,8 @@ class Window:
 
 class ManualTests(unittest.TestCase):
     def setUp(self):
+        # Digital-only fixtures should not inherit a developer's pressure setting.
+        self.enterContext(patch("bridge.trackpad_settings.load", return_value=5))
         self.window, self.output = Window(), Output()
         self.sent, self.warms = [], []
         self.manual = ManualPilot(self.window, self.sent.append, lambda xid: self.output,

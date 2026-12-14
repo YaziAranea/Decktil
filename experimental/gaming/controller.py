@@ -105,12 +105,13 @@ class DeckFrames:
         position = struct.unpack_from("<hhhh", report, 16)
         # Track the physical switch through a momentary loss of touch. Only a
         # new down edge on a touched pad may select a key.
-        down = self.triggers | clicks
+        down = 0
         hold_grace = 0
         for side, pad in enumerate(self.pressure):
             bit = 1 << side
             point = position[side * 2:side * 2 + 2]
-            if pad.feed(touches & bit, forces[side], point, self.down is None, down & bit):
+            if pad.update(touches & bit, forces[side], point, self.down is None,
+                          self.triggers & bit, clicks & bit):
                 down |= bit
                 if self.last and self.last[5] & bit and pad.holds_through_dropout(forces[side]):
                     hold_grace |= bit
@@ -121,7 +122,7 @@ class DeckFrames:
         held = down & (touches | hold_grace | ERASE_BUTTON)
         pressed = held & ~self.down if self.down is not None else 0
         self.down = down
-        scaled = tuple(display_force(value) if touches & (1 << i) else 0
+        scaled = tuple(display_force(value, self.thresholds) if touches & (1 << i) else 0
                        for i, value in enumerate(forces))
         state = (*(position if touches else (0, 0, 0, 0)), touches, held, *scaled)
         if self.last is not None and not pressed and state[4:6] == self.last[4:6]:

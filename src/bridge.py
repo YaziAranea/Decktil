@@ -69,27 +69,7 @@ def trigger_mask(report, previous):
     return mask
 
 
-@dataclass(frozen=True)
-class PressureThresholds:
-    press: int
-    rest: int
-    release: int
-
-
-# Force units from the Deck's sensors. The middle step preserves v0.11.3.
-# A resting thumb must rearm even on light settings. Keep a separate, lower
-# threshold for immediate release so pressure noise cannot repeat a letter.
-PRESSURE_LEVELS = (
-    PressureThresholds(640, 470, 235),
-    PressureThresholds(710, 520, 260),
-    PressureThresholds(780, 575, 285),
-    PressureThresholds(860, 635, 315),
-    PressureThresholds(950, 700, 350),
-    PressureThresholds(1100, 780, 390),
-    PressureThresholds(1300, 860, 430),
-    PressureThresholds(1550, 950, 475),
-    PressureThresholds(1850, 1050, 525),
-)
+PRESSURE_LEVELS = trackpad_settings.PRESSURE_LEVELS
 DEFAULT_PRESSURE = PRESSURE_LEVELS[trackpad_settings.DEFAULT_LEVEL - 1]
 
 
@@ -107,6 +87,10 @@ class PadPressure:
         self.thresholds = thresholds
         self.missing = 0
         self.physical_down = False
+        self.accepted_click = False
+        self.pending_click = False
+        self.has_pressure = False
+        self.zero_samples = 0
         self.release()
 
     def release(self):
@@ -115,6 +99,30 @@ class PadPressure:
         self.origin = (0, 0)
         self.previous = (0, 0)
         self.motion = (0, 0)
+
+    def update(self, touched, force, position, baseline, trigger, click):
+        # The Deck can assert the switch before the selected pressure. Keep
+        # checking while it is held, then latch a single accepted press. Only
+        # controllers with no pressure samples at all use a switch by itself.
+        if touched and force:
+            self.has_pressure = True
+        # A very quick tap can report its peak one sample after the switch
+        # opens. Never carry this allowance across a break in contact.
+        trailing_peak = self.pending_click and not click and touched and force >= self.thresholds.press
+        if not click:
+            self.accepted_click = False
+            self.zero_samples = 0
+        elif baseline or force >= self.thresholds.press:
+            self.accepted_click = True
+        elif not self.has_pressure:
+            # On firm settings allow a leading switch bit two more reports
+            # to acquire its first pressure value before using digital fallback.
+            self.zero_samples += 1
+            if self.thresholds.press <= DEFAULT_PRESSURE.press or self.zero_samples >= self.STABLE_REPORTS:
+                self.accepted_click = True
+        self.pending_click = bool(click and touched and not self.accepted_click)
+        physical = bool(trigger or self.accepted_click or trailing_peak)
+        return self.feed(touched, force, position, baseline, physical) or physical
 
     def feed(self, touched, force, position, baseline, physical_down):
         physical_release = self.physical_down and not physical_down
@@ -180,11 +188,9 @@ def preload_mask(forces, touches, held, previous, thresholds=DEFAULT_PRESSURE):
     return mask
 
 
-def display_force(raw):
-    # Reserve more of the ring's travel for an ordinary thumb press while
-    # retaining the full sensor range for a deliberate hard squeeze.
-    value = min(32767, max(0, raw))
-    return round(31 * (32767 + 3200) * value / (32767 * (value + 3200)))
+def display_force(raw, thresholds=DEFAULT_PRESSURE):
+    # Fill the on-screen ring as the thumb approaches the selected threshold.
+    return round(31 * min(1.0, max(0, raw) / thresholds.press))
 
 
 class Bridge(dbus.service.Object):
@@ -565,7 +571,7 @@ class Bridge(dbus.service.Object):
                     # previous down bit only suppresses a held control until
                     # release, never generates a click or starts a hold.
                     triggers = trigger_mask(report, 3)
-                    held = ((report[10] >> 1) & 3) | triggers
+                    switches = (report[10] >> 1) & 3
                     contacts = (report[10] >> 3) & 3
                     now = time.monotonic()
                     if not self.preview_baseline or now - self.preview_baseline[0] > PREVIEW_RELEASE_SECONDS:
@@ -573,9 +579,10 @@ class Bridge(dbus.service.Object):
                     loads = 0
                     for side, force in enumerate(struct.unpack_from("<HH", report, 56)):
                         bit = 1 << side
-                        if self.pressure[side].feed(contacts & bit, force, (0, 0), True, held & bit):
+                        if self.pressure[side].update(contacts & bit, force, (0, 0), True,
+                                                      triggers & bit, switches & bit):
                             loads |= bit
-                    self.preview_baseline = (now, held | loads, triggers, loads)
+                    self.preview_baseline = (now, loads, triggers, loads)
                 touches = ((report[10] >> 3) & 3) if route_pads or preview else 0
                 if preview and not touches and (self.last_frame is None or not self.last_frame[4]):
                     continue
@@ -589,7 +596,7 @@ class Bridge(dbus.service.Object):
                 # of a physical click. Only a touched pad can select a key.
                 coords = struct.unpack_from("<hhhh", report, 16)
                 raw_force = struct.unpack_from("<HH", report, 56) if route_pads else (0, 0)
-                physical = down = self.held_triggers | clicks
+                down = 0
                 hold_grace = 0
                 if route_pads:
                     if previous is None:
@@ -597,7 +604,8 @@ class Bridge(dbus.service.Object):
                     for side, pad in enumerate(self.pressure):
                         bit = 1 << side
                         point = coords[side * 2:side * 2 + 2]
-                        if pad.feed(touches & bit, raw_force[side], point, previous is None, physical & bit):
+                        if pad.update(touches & bit, raw_force[side], point, previous is None,
+                                      self.held_triggers & bit, clicks & bit):
                             down |= bit
                             if self.last_frame and self.last_frame[5] & bit and pad.holds_through_dropout(raw_force[side]):
                                 hold_grace |= bit
@@ -617,7 +625,7 @@ class Bridge(dbus.service.Object):
                 prior_load = self.preloaded if previous is not None else 0
                 self.preloaded = preload_mask(raw_force, touches, down, prior_load, self.thresholds)
                 preload = self.preloaded & ~prior_load & ~down if previous is not None else 0
-                force = tuple(display_force(value) if touches & (1 << side) else 0
+                force = tuple(display_force(value, self.thresholds) if touches & (1 << side) else 0
                               for side, value in enumerate(raw_force))
                 held = down & (touches | hold_grace | ERASE_BUTTON)
                 frame = (*coords, touches, held, *force) if touches or held else (0,) * 8

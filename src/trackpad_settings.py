@@ -1,6 +1,7 @@
 """Store the shared trackpad press level for every Decktil keyboard mode."""
 
 import configparser
+from dataclasses import dataclass
 import os
 from pathlib import Path
 import tempfile
@@ -9,6 +10,28 @@ import tempfile
 MIN_LEVEL = 1
 DEFAULT_LEVEL = 5
 MAX_LEVEL = 9
+
+
+@dataclass(frozen=True)
+class PressureThresholds:
+    press: int
+    rest: int
+    release: int
+
+
+# Raw Deck sensor units, not grams. Level five keeps the original pressure
+# threshold. Leave room above a typical early switch edge for firm levels.
+PRESSURE_LEVELS = (
+    PressureThresholds(450, 360, 180),
+    PressureThresholds(550, 430, 215),
+    PressureThresholds(670, 520, 260),
+    PressureThresholds(810, 620, 310),
+    PressureThresholds(950, 700, 350),
+    PressureThresholds(1450, 870, 435),
+    PressureThresholds(2150, 1050, 525),
+    PressureThresholds(3150, 1250, 625),
+    PressureThresholds(4600, 1500, 750),
+)
 
 
 def _path() -> Path:

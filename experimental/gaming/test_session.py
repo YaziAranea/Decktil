@@ -39,6 +39,8 @@ class Output:
 
 class SessionTests(unittest.TestCase):
     def setUp(self):
+        # Digital-only fixtures should not inherit a developer's pressure setting.
+        self.enterContext(patch("bridge.trackpad_settings.load", return_value=5))
         self.focus, self.out = Focus(), Output()
         self.panel, self.steam = [], []
         self.plane_free = True

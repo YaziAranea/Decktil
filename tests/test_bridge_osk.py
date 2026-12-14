@@ -148,6 +148,44 @@ class DesktopOskHandoff(unittest.TestCase):
                 a.read_reports(rd, GLib.IO_IN)
         return report
 
+    def test_early_switch_never_overrides_a_firm_setting(self):
+        a = self.adapter
+        report = self.physical_reports()
+        for thresholds in bridge.PRESSURE_LEVELS:
+            with self.subTest(press=thresholds.press):
+                a.thresholds = thresholds
+                a.last_down = a.last_frame = None
+                a.Frame.reset_mock()
+                report(touches=3, force=(80, 80))
+                for value in (thresholds.press - 1, 0, thresholds.press - 1):
+                    report(touches=3, clicks=3, force=(value, value))
+                self.assertFalse(any(c.args[5] for c in a.Frame.call_args_list))
+                report(touches=3, clicks=3, force=(thresholds.press, 100))
+                report(touches=3, clicks=3, force=(thresholds.press + 10, 100), triggers=(0, 12000))
+                report(touches=3, clicks=3, force=(thresholds.press, thresholds.press))
+                report()
+                self.assertEqual([c.args[5] & 3 for c in a.Frame.call_args_list if c.args[5] & 3], [1, 2])
+
+    def test_first_zero_sample_cannot_bypass_a_firm_threshold(self):
+        a = self.adapter
+        a.thresholds = bridge.PRESSURE_LEVELS[-1]
+        report = self.physical_reports()
+        report()
+        report(touches=3, clicks=3)
+        for _ in range(4):
+            report(touches=3, clicks=3, force=(1300, 0))
+        # Only the right pad has never produced pressure data.
+        self.assertEqual([c.args[5] for c in a.Frame.call_args_list if c.args[5]], [2])
+        report(touches=3, clicks=3, force=(a.thresholds.press, 0))
+        self.assertEqual(a.Frame.call_args.args[5], 1)
+
+    def test_rings_show_progress_towards_the_current_threshold(self):
+        progress = [bridge.display_force(450, t) for t in bridge.PRESSURE_LEVELS]
+        self.assertEqual(progress[0], 31)
+        self.assertLess(progress[-1], progress[4])
+        self.assertLess(progress[4], progress[0])
+        self.assertEqual(progress, sorted(progress, reverse=True))
+
     def test_force_changes_apply_only_to_the_next_panel(self):
         a = self.adapter
         a.panel_epoch = 0

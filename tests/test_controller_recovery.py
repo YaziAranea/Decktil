@@ -1,10 +1,13 @@
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
+import threading
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import controller_recovery as recovery
@@ -77,6 +80,114 @@ class TouchProbeTests(unittest.TestCase):
                     os.close(writer)
                 with self.assertRaises(OSError):
                     os.fstat(reader)
+
+
+class PressureProbeTests(unittest.TestCase):
+    def setUp(self):
+        # Model the private bus and Steam independently of the host session.
+        from src import profile as steam
+        self.stopped = threading.Event()
+        self.bus = Mock()
+        self.screen = self.bus.get_object.return_value
+        self.screen.GetActive.return_value = False
+        self.dbus = SimpleNamespace(SessionBus=Mock(return_value=self.bus),
+                                    DBusException=type("DBusException", (Exception,), {}))
+        self.enterContext(patch.dict(sys.modules, dbus=self.dbus))
+        self.enterContext(patch.dict(os.environ, XDG_SESSION_TYPE="wayland",
+                                     XDG_CURRENT_DESKTOP="KDE", GAMESCOPE_WAYLAND_DISPLAY=""))
+        self.enterContext(patch.object(os, "geteuid", return_value=1000))
+        self.enterContext(patch.object(steam, "steam_pid", return_value=123))
+        self.game = self.enterContext(patch.object(steam, "running_game", return_value=False))
+        self.device = self.enterContext(patch.object(recovery, "_controller", return_value="internal"))
+        self.enterContext(patch.object(recovery, "_input_node", return_value=Path("/dev/test-pad")))
+        self.run_command = self.enterContext(patch.object(subprocess, "run"))
+        self.clock = self.enterContext(patch.object(recovery.time, "monotonic", return_value=0.0))
+        real_select = recovery.select.select
+
+        def wait(streams, writers, errors, timeout):
+            ready = real_select(streams, writers, errors, 0)
+            if not ready[0]:
+                self.clock.return_value += timeout
+            return ready
+        self.enterContext(patch.object(recovery.select, "select", side_effect=wait))
+
+    def pipe(self):
+        reader, writer = os.pipe()
+        self.addCleanup(os.close, writer)
+        opened = self.enterContext(patch.object(os, "open", return_value=reader))
+        return reader, writer, opened
+
+    @staticmethod
+    def packet(contacts, left, right):
+        report = bytearray(frame(contacts))
+        struct.pack_into("<HH", report, 56, left, right)
+        return report
+
+    def test_meter_reports_independent_contact_peaks_and_zeroes(self):
+        reader, writer, opened = self.pipe()
+        os.write(writer, self.packet(1, 900, 4500) + self.packet(2, 3000, 1050)
+                 + self.packet(3, 1300, 700) + self.packet(0, 12000, 16000) + b"x" * 64)
+        samples = []
+
+        def sample(left, right):
+            samples.append((left, right))
+            if len(samples) == 2:
+                os.write(writer, self.packet(2, 256, 788))
+            elif len(samples) == 3:
+                self.stopped.set()
+        recovery.pressure_samples(sample, self.stopped)
+        self.assertEqual(samples, [(1300, 1050), (0, 0), (0, 788)])
+        opened.assert_called_once_with(Path("/dev/test-pad"), os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        self.dbus.SessionBus.assert_called_once_with(private=True)
+        self.bus.close.assert_called_once()
+        self.run_command.assert_not_called()
+        with self.assertRaises(OSError):
+            os.fstat(reader)
+
+    def test_timeout_and_rate_limit_even_with_idle_device(self):
+        reader, _, _ = self.pipe()
+        stamps = []
+        recovery.pressure_samples(lambda *args: stamps.append(self.clock.return_value), self.stopped)
+        self.assertAlmostEqual(self.clock.return_value, 15)
+        self.assertTrue(370 <= len(stamps) <= 375)
+        self.assertTrue(all(b - a >= .04 - 1e-9 for a, b in zip(stamps, stamps[1:])))
+        with self.assertRaises(OSError):
+            os.fstat(reader)
+
+    def test_cancellation_and_unsupported_desktop_never_open_device(self):
+        self.stopped.set()
+        recovery.pressure_samples(Mock(), self.stopped)
+        self.stopped.clear()
+        for context in ({"XDG_CURRENT_DESKTOP": "other"}, {"GAMESCOPE_WAYLAND_DISPLAY": "socket"}):
+            with patch.dict(os.environ, context), self.assertRaisesRegex(recovery.RecoveryError, "probe_context"):
+                recovery.pressure_samples(Mock(), self.stopped)
+        self.dbus.SessionBus.assert_not_called()
+        self.device.assert_not_called()
+
+    def test_lock_and_game_launch_discard_pending_samples(self):
+        for guard in (self.screen.GetActive, self.game):
+            reader, writer, _ = self.pipe()
+            os.write(writer, self.packet(3, 1000, 1000))
+            callback = Mock()
+            guard.side_effect = [False, True]
+            with self.assertRaisesRegex(recovery.RecoveryError, "probe_context"):
+                recovery.pressure_samples(callback, self.stopped)
+            guard.side_effect = None
+            callback.assert_not_called()
+            with self.assertRaises(OSError):
+                os.fstat(reader)
+
+    def test_unavailable_bus_and_lost_device(self):
+        with patch.dict(os.environ, XDG_SESSION_TYPE="x11", DISPLAY=":test"):
+            self.screen.GetActive.side_effect = self.dbus.DBusException()
+            with self.assertRaisesRegex(recovery.RecoveryError, "probe_context"):
+                recovery.pressure_samples(Mock(), self.stopped)
+            self.device.assert_not_called()
+            self.screen.GetActive.side_effect = None
+            for error, code in [(PermissionError(), "permission"), (OSError(), "probe_disconnected")]:
+                with patch.object(os, "open", side_effect=error), self.assertRaisesRegex(recovery.RecoveryError, code):
+                    recovery.pressure_samples(Mock(), self.stopped)
+            self.run_command.assert_not_called()
 
 
 class ControllerRecoveryTests(unittest.TestCase):

@@ -6,7 +6,10 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import shutil
 import sys
+import threading
+import time
 
+import controller_recovery
 import updates
 
 try:
@@ -145,12 +148,18 @@ COPY = {
     "pressure_lighter": ("Легче", "Lighter"),
     "pressure_firmer": ("Сильнее", "Firmer"),
     "pressure_default": ("По умолчанию", "Restore default"),
-    "pressure_tip": ("Если буквы пропускаются, сдвиньте ползунок влево. Если появляются случайные нажатия, сдвиньте вправо.",
-                     "Move left if letters are missed. Move right if you get accidental presses."),
-    "pressure_auto": ("Настройка для обоих трекпадов сохраняется автоматически.",
-                      "The setting is saved automatically for both trackpads."),
-    "pressure_saved": ("Сохранено для обоих трекпадов. Изменение вступит в силу при следующем открытии клавиатуры.",
-                       "Saved for both trackpads. The change takes effect next time you open the keyboard."),
+    "pressure_tip": ("Ползунок меняет порог ввода букв. На уровне 9 даже после щелчка нужно нажать сильнее. L2 и R2 работают независимо.",
+                     "Adjust how firmly to press for a letter. Level 9 requires more pressure even after a click. L2 and R2 work independently."),
+    "pressure_auto": ("Жёсткость трекпадов и сила вибрации остаются прежними.",
+                      "Trackpad stiffness and vibration strength stay the same."),
+    "pressure_saved": ("Сохранено для обоих трекпадов. Новый порог действует со следующего открытия клавиатуры.",
+                       "Saved for both trackpads. The new threshold applies next time you open the keyboard."),
+    "pressure_test": ("Проверить нажим", "Test pressure"),
+    "pressure_stop": ("Остановить", "Stop test"),
+    "pressure_testing": ("Оставьте указатель над полосой и нажмите трекпад. Проверка длится 15 секунд.",
+                         "Keep the pointer over a bar and press a trackpad. The test runs for 15 seconds."),
+    "pressure_reached": ("Порог достигнут", "Threshold reached"),
+    "pressure_percent": ("Процент от порога ввода", "Percentage of the input threshold"),
     "pressure_failed": ("Не удалось сохранить настройку. Оставлен прежний уровень.",
                         "Could not save the new level. The previous setting is unchanged."),
     "trackpad_check": ("Проверить оба трекпада", "Check both trackpads"),
@@ -272,6 +281,7 @@ button.deck-setting { padding: 4px 14px; min-height: 38px; border-radius: 10px; 
 scale.deck-force { min-height: 32px; padding: 6px 10px; }
 scale.deck-force trough, scale.deck-force highlight { min-height: 7px; border-radius: 6px; }
 scale.deck-force slider { min-width: 23px; min-height: 23px; margin: -9px; border-radius: 50%; border: 2px solid @theme_selected_bg_color; background: @theme_base_color; }
+progressbar.deck-meter trough, progressbar.deck-meter progress { min-height: 9px; border-radius: 5px; }
 .deck-action { min-height: 38px; padding-left: 12px; padding-right: 12px; }
 .deck-link { min-height: 34px; }
 .deck-error { border-left: 3px solid @warning_color; padding-left: 12px; }
@@ -448,6 +458,110 @@ class UpdateBar(Gtk.Box):
         os.execl(sys.executable, sys.executable, str(path), "--updated")
 
 
+class PressureMeter(Gtk.Box):
+    """Show the two live pad loads relative to the selected input threshold."""
+
+    def __init__(self, window, note):
+        super().__init__(spacing=14, homogeneous=True)
+        self.t = window.t
+        self.note = note
+        self.stopped = None
+        self.latest = (0, 0)
+        self.action = window.button("pressure_test", self.toggle)
+        self.action.set_tooltip_text(self.t("pressure_testing"))
+        self.add(self.action)
+        self.meters = []
+        for side in ("left", "right"):
+            column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            column.set_valign(Gtk.Align.CENTER)
+            heading = Gtk.Box(spacing=6)
+            name = self.t("trackpad_" + side)
+            heading.add(label(name, "deck-setting-title"))
+            status = label("—", "deck-caption")
+            heading.pack_end(status, False, False, 0)
+            column.add(heading)
+            bar = Gtk.ProgressBar()
+            bar.set_name("pressure-" + side)
+            bar.get_style_context().add_class("deck-meter")
+            bar.get_accessible().set_name(name)
+            bar.get_accessible().set_description(self.t("pressure_percent"))
+            column.add(bar)
+            self.add(column)
+            self.meters.append((bar, status))
+
+    def set_threshold(self, threshold):
+        self.threshold = threshold
+        self.highlight_until = [0., 0.]
+        if self.stopped is not None:
+            self.sample(self.stopped, *self.latest)
+
+    def sample(self, stopped, left, right):
+        if self.stopped is not stopped:
+            return
+        self.latest = (left, right)
+        now = time.monotonic()
+        for i, (bar, status) in enumerate(self.meters):
+            # Keep a brief tap legible without extending the actual keypress.
+            if self.latest[i] >= self.threshold:
+                self.highlight_until[i] = now + .32
+            reached = now < self.highlight_until[i]
+            fraction = 1. if reached else self.latest[i] / self.threshold
+            bar.set_fraction(fraction)
+            status.set_text(self.t("pressure_reached") if reached else f"{int(fraction * 100)}%")
+
+    def stop(self):
+        if self.stopped is None:
+            return
+        self.stopped.set()
+        self.stopped = None
+        self.latest = (0, 0)
+        self.highlight_until = [0., 0.]
+        self.action.set_label(self.t("pressure_test"))
+        self.reorder_child(self.action, 0)
+        self.note.set_text(self.t("pressure_auto"))
+        for bar, status in self.meters:
+            bar.set_fraction(0)
+            status.set_text("—")
+
+    def toggle(self):
+        if self.stopped is not None:
+            self.stop()
+            return
+        stopped = self.stopped = threading.Event()
+        self.action.set_label(self.t("pressure_stop"))
+        # Leave the pointer over a non-interactive meter, not the Stop button.
+        self.reorder_child(self.action, -1)
+        self.note.set_text(self.t("pressure_testing"))
+
+        def finish(error):
+            if self.stopped is stopped:
+                self.stop()
+                if error:
+                    self.note.set_text(self.t(error))
+
+        def submit(left, right):
+            if not stopped.is_set():
+                GLib.idle_add(self.sample, stopped, left, right)
+
+        def probe():
+            error = None
+            try:
+                controller_recovery.pressure_samples(submit, stopped)
+            except controller_recovery.RecoveryError as exc:
+                key = "trackpad_error_" + exc.code
+                error = key if key in COPY else "trackpad_probe_failed"
+            except OSError:
+                error = "trackpad_probe_failed"
+            finally:
+                if not stopped.is_set():
+                    GLib.idle_add(finish, error)
+
+        try:
+            threading.Thread(target=probe, name="decktil-pressure", daemon=True).start()
+        except RuntimeError:
+            finish("trackpad_probe_failed")
+
+
 class KeyboardWindow(Gtk.ApplicationWindow):
     def __init__(self, application, *, updated=False):
         super().__init__(application=application)
@@ -460,6 +574,7 @@ class KeyboardWindow(Gtk.ApplicationWindow):
         self.trackpad_result = None
         self.trackpad_probe_error = None
         self.trackpad_notice = "trackpad_hint"
+        self.pressure_meter = None
         self.pending = None
         self.busy_text = ""
         self.updates = UpdateBar(self, updated)
@@ -495,6 +610,8 @@ class KeyboardWindow(Gtk.ApplicationWindow):
         self.body.set_border_width(22)
         scroll.add(self.body)
         self.connect("delete-event", self.closing)
+        self.connect("focus-out-event", self.stop_pressure_test)
+        self.connect("destroy", self.stop_pressure_test)
         self.render()
         self.show_all()
         self.refresh()
@@ -624,6 +741,10 @@ class KeyboardWindow(Gtk.ApplicationWindow):
             self.render()
         self.run(["check-trackpads"], "trackpad_checking", finished)
 
+    def stop_pressure_test(self, *_):
+        if self.pressure_meter is not None:
+            self.pressure_meter.stop()
+
     def pressure_control(self):
         from src import trackpad_settings as levels
 
@@ -656,12 +777,15 @@ class KeyboardWindow(Gtk.ApplicationWindow):
         row.add(label(self.t("pressure_firmer"), "deck-setting-title"))
         box.add(row)
         note = label(self.t("pressure_auto"), "deck-caption")
+        meter = self.pressure_meter = PressureMeter(self, note)
+        box.add(meter)
         box.add(note)
         saved = levels.load()
 
         def display():
             value.set_text(self.t("pressure_level").format(saved, levels.MAX_LEVEL))
             default.set_sensitive(saved != levels.DEFAULT_LEVEL)
+            meter.set_threshold(levels.PRESSURE_LEVELS[saved - 1].press)
 
         def changed(widget):
             nonlocal saved
@@ -676,7 +800,7 @@ class KeyboardWindow(Gtk.ApplicationWindow):
                 return
             saved = level
             display()
-            note.set_text(self.t("pressure_saved"))
+            note.set_text(self.t("pressure_saved" if meter.stopped is None else "pressure_testing"))
 
         scale.set_value(saved)
         display()
@@ -722,6 +846,8 @@ class KeyboardWindow(Gtk.ApplicationWindow):
         self.run(["reset-trackpads"], "trackpad_resetting", finished)
 
     def render(self):
+        self.stop_pressure_test()
+        self.pressure_meter = None
         self.header.set_title(self.t("title"))
         self.set_title(self.t("title"))
         self.language.get_accessible().set_name(self.t("language"))

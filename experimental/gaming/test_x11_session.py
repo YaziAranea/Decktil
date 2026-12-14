@@ -88,6 +88,8 @@ class ProfileTests(unittest.TestCase):
 
 class DesktopTests(unittest.TestCase):
     def setUp(self):
+        # Digital-only fixtures should not inherit a developer's pressure setting.
+        self.enterContext(patch("bridge.trackpad_settings.load", return_value=5))
         self.enterContext(patch.dict(os.environ, XDG_SESSION_TYPE="x11"))
         self.enterContext(patch("chord.dbus.Interface"))
         self.enterContext(patch("chord.SteamChord.poll_desktop_actions"))

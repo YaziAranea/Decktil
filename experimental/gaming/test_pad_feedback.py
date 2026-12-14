@@ -40,6 +40,31 @@ class PadFeedbackTests(unittest.TestCase):
         self.assertEqual(restored[5:7], (0, 1))
         self.assertEqual(self.frames.feed(pad(0), .124)[6], 0)
 
+    def test_switch_threshold_across_all_levels_and_independent_triggers(self):
+        from unittest.mock import patch
+        for level in range(1, 10):
+            with self.subTest(level=level), patch("bridge.trackpad_settings.load", return_value=level):
+                self.frames.prepare_panel()
+                threshold = self.frames.thresholds.press
+                self.frames.feed(pad(3, force=(100, 100)), 0)
+                edges = []
+                for i, value in enumerate((threshold - 1, 0, threshold - 1, threshold,
+                                           threshold + 50, threshold - 1, 0), start=1):
+                    sample = self.frames.feed(pad(3, clicks=3, force=(value, 100),
+                                                  triggers=(0, 12000 if i >= 2 else 0)), i * .004)
+                    if sample and sample[5]:
+                        edges.append((i, sample[5]))
+                self.assertEqual(edges, [(2, 2), (4, 1)])
+
+    def test_one_report_peak_at_release_needs_continuous_contact(self):
+        for touch, expected in ((1, 1), (0, 0)):
+            with self.subTest(touch=touch):
+                self.frames.reset()
+                self.frames.feed(pad(1, force=(40, 0)), .01)
+                self.frames.feed(pad(1, clicks=1, force=(600, 0)), .02)
+                sample = self.frames.feed(pad(touch, force=(1300, 0)), .024)
+                self.assertEqual(sample[5] if sample else 0, expected)
+
     def test_pressure_moves_preview_without_vibrating_until_a_confirmed_key(self):
         touch = self.frames.feed(pad(1), .1)
         self.frames.confirm(touch[-1], 0, 3, .101)
