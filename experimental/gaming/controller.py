@@ -8,7 +8,8 @@ import time
 
 # Share the desktop trigger hysteresis, visual pressure scale and Deck detection.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-from bridge import ERASE_BUTTON, PadPressure, deck_device, display_force, trigger_mask
+from bridge import (DEFAULT_PRESSURE, ERASE_BUTTON, PadPressure, configured_pressure,
+                    deck_device, display_force, trigger_mask)
 from haptics import TrackpadFeedback
 
 
@@ -41,6 +42,11 @@ class DeckFrames:
         self.haptic_device = haptic_device
         self.feedback = TrackpadFeedback()
         self.serial = 0
+        self.thresholds = DEFAULT_PRESSURE
+        self.reset()
+
+    def prepare_panel(self):
+        self.thresholds = configured_pressure()
         self.reset()
 
     def reset(self):
@@ -48,7 +54,7 @@ class DeckFrames:
         # Initialize both triggers at the release threshold for the baseline
         # report. A partial squeeze across a handoff must not rearm a trigger.
         self.triggers = 3
-        self.pressure = (PadPressure(), PadPressure())
+        self.pressure = (PadPressure(self.thresholds), PadPressure(self.thresholds))
         self.last = None
         self.sent = 0.0
         self.recent = {}

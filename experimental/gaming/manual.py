@@ -308,7 +308,7 @@ class GamingSession:
                 return False
             self.manual.last_report = self.current.last_report
             self.manual.last_report_at = self.current.last_report_at
-            self.manual.previous_load = self.current.previous_load
+            self.manual.previous_forces = self.current.previous_forces
             self._select(self.manual)
         return True
 
@@ -354,7 +354,7 @@ class GamingSession:
             if sample is not None:
                 self._select(self.manual)
                 self.manual.last_report, self.manual.last_report_at = sample, sampled_at
-                self.manual.previous_load = lib.previous_load
+                self.manual.previous_forces = lib.previous_forces
                 self.manual.chord(now)
                 if self.manual.waiting and not (sample[8] & 0x40 or sample[9] & 0x20):
                     self.manual.release_at = now

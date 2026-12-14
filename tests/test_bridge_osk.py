@@ -148,6 +148,37 @@ class DesktopOskHandoff(unittest.TestCase):
                 a.read_reports(rd, GLib.IO_IN)
         return report
 
+    def test_force_changes_apply_only_to_the_next_panel(self):
+        a = self.adapter
+        a.panel_epoch = 0
+        a.visible = False
+        a.props, a.popup_guard = Mock(), Mock()
+        a.job = object()  # Exercise the actual hide/reset without starting Steam.
+        state = a.props.GetAll.return_value = dict(available=True, mode=1, visible=True)
+        report = self.physical_reports()
+        def tap():
+            a.Frame.reset_mock()
+            report()
+            for _ in range(4):
+                report(touches=3, force=(800, 800))
+            report()
+            return [c.args[5] & 3 for c in a.Frame.call_args_list if c.args[5] & 3]
+        with patch.object(bridge.trackpad_settings, "load", return_value=1) as load:
+            a.visibility()
+            self.assertEqual(tap(), [3])
+            load.return_value = 9
+            a.visibility()
+            self.assertEqual(tap(), [3])
+            load.assert_called_once()
+            state["visible"] = False
+            a.visibility()
+            self.assertIsNone(a.last_down)
+            state["visible"] = True
+            a.visibility()
+            a.ready = True
+            self.assertEqual(tap(), [])
+            self.assertEqual(load.call_count, 2)
+
     def test_soft_taps_rearm_under_resting_thumbs_and_skip_swipes(self):
         report = self.physical_reports()
         report()

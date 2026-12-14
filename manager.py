@@ -137,10 +137,25 @@ COPY = {
     "shortcut_help": ("Ярлыка нет в библиотеке", "The shortcut is missing"),
     "back": ("Назад", "Back"),
     "refresh": ("Проверить снова", "Check again"),
-    "trackpad_help": ("Пропал трекпад?", "Trackpad not responding?"),
+    "trackpad_help": ("Настроить трекпады", "Trackpad settings"),
+    "trackpad_title": ("Трекпады", "Trackpads"),
+    "trackpad_test": ("Проверка касаний", "Touch test"),
+    "pressure_title": ("Сила нажатия", "Press force"),
+    "pressure_level": ("{} из {}", "{} of {}"),
+    "pressure_lighter": ("Легче", "Lighter"),
+    "pressure_firmer": ("Сильнее", "Firmer"),
+    "pressure_default": ("По умолчанию", "Restore default"),
+    "pressure_tip": ("Если буквы пропускаются, сдвиньте ползунок влево. Если появляются случайные нажатия, сдвиньте вправо.",
+                     "Move left if letters are missed. Move right if you get accidental presses."),
+    "pressure_auto": ("Настройка для обоих трекпадов сохраняется автоматически.",
+                      "The setting is saved automatically for both trackpads."),
+    "pressure_saved": ("Сохранено для обоих трекпадов. Изменение вступит в силу при следующем открытии клавиатуры.",
+                       "Saved for both trackpads. The change takes effect next time you open the keyboard."),
+    "pressure_failed": ("Не удалось сохранить настройку. Оставлен прежний уровень.",
+                        "Could not save the new level. The previous setting is unchanged."),
     "trackpad_check": ("Проверить оба трекпада", "Check both trackpads"),
     "trackpad_instructions": (
-        "Запусти проверку и по очереди проведи пальцем по каждому трекпаду. Отпускай палец между касаниями.",
+        "Запустите проверку и по очереди проведите пальцем по каждому трекпаду. Отпускайте палец между касаниями.",
         "Start the check, then swipe once on each trackpad. Lift your finger before each swipe."),
     "trackpad_checking": ("Проведи по обоим трекпадам. Проверка до 6 секунд…",
                           "Swipe on both trackpads. Checking for up to 6 seconds…"),
@@ -150,15 +165,15 @@ COPY = {
     "trackpad_touch_missing": ("новое касание не замечено", "no new touch detected"),
     "trackpad_no_reports": ("Контроллер не прислал данных за время проверки.",
                            "No controller reports arrived during the check."),
-    "trackpad_probe_scope": ("Проверяются касания, а не прокрутка или режим Steam. Настройки не меняются.",
-                            "Checks touch input, not scrolling or Steam's layout. No settings are changed."),
+    "trackpad_probe_scope": ("Проверка показывает, видит ли контроллер касания. Сила нажатия не измеряется.",
+                            "This checks whether the controller detects touch. It does not measure pressure."),
     "trackpad_probe_failed": ("Не удалось запустить проверку.", "Could not run the trackpad check."),
     "trackpad_error_probe_context": ("Проверка доступна на разблокированном рабочем столе KDE без запущенной игры.",
                                     "Check trackpads on an unlocked KDE desktop with no game running."),
     "trackpad_error_probe_disconnected": ("Контроллер отключился или устройство недоступно для чтения.",
                                          "The controller disconnected or could not be read."),
     "trackpad_reset": ("Перезапустить трекпады", "Restart trackpads"),
-    "trackpad_hint": ("Встроенный контроллер ненадолго отключится.", "The built-in controller will briefly disconnect."),
+    "trackpad_hint": ("При перезапуске контроллер ненадолго отключится.", "Restarting briefly disconnects the controller."),
     "trackpad_resetting": ("Перезапускаем встроенный контроллер…", "Restarting the built-in controller…"),
     "trackpad_ready": ("Контроллер снова передаёт данные.", "The controller is sending input again."),
     "trackpad_error_unsupported": ("Эта модель контроллера не поддерживает такой перезапуск.",
@@ -253,6 +268,10 @@ button.deck-mode.deck-current { border-color: @theme_selected_bg_color; box-shad
 button.deck-setting { padding: 4px 14px; min-height: 38px; border-radius: 10px; }
 .deck-setting-title { font-weight: bold; }
 .deck-card { padding: 16px; border: 1px solid alpha(@theme_fg_color,.22); border-radius: 8px; }
+.deck-force-value { font-weight: bold; border-radius: 10px; padding: 5px 12px; background-color: alpha(@theme_selected_bg_color,.19); }
+scale.deck-force { min-height: 32px; padding: 6px 10px; }
+scale.deck-force trough, scale.deck-force highlight { min-height: 7px; border-radius: 6px; }
+scale.deck-force slider { min-width: 23px; min-height: 23px; margin: -9px; border-radius: 50%; border: 2px solid @theme_selected_bg_color; background: @theme_base_color; }
 .deck-action { min-height: 38px; padding-left: 12px; padding-right: 12px; }
 .deck-link { min-height: 34px; }
 .deck-error { border-left: 3px solid @warning_color; padding-left: 12px; }
@@ -605,8 +624,75 @@ class KeyboardWindow(Gtk.ApplicationWindow):
             self.render()
         self.run(["check-trackpads"], "trackpad_checking", finished)
 
+    def pressure_control(self):
+        from src import trackpad_settings as levels
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box.get_style_context().add_class("deck-card")
+        header = Gtk.Box(spacing=12)
+        header.add(label(self.t("pressure_title"), "deck-subheading"))
+        value = label("", "deck-force-value")
+        value.set_valign(Gtk.Align.CENTER)
+        header.add(value)
+        scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, levels.MIN_LEVEL, levels.MAX_LEVEL, 1)
+        scale.set_draw_value(False)
+        scale.set_round_digits(0)
+        scale.set_increments(1, 1)
+        scale.set_hexpand(True)
+        scale.set_size_request(-1, 46)
+        scale.set_name("trackpad-pressure")
+        scale.get_style_context().add_class("deck-force")
+        scale.get_accessible().set_name(self.t("pressure_title"))
+        scale.get_accessible().set_description(self.t("pressure_tip"))
+        for step in range(levels.MIN_LEVEL, levels.MAX_LEVEL + 1):
+            scale.add_mark(step, Gtk.PositionType.BOTTOM, None)
+        default = self.button("pressure_default", lambda: scale.set_value(levels.DEFAULT_LEVEL), flat=True)
+        header.pack_end(default, False, False, 0)
+        box.add(header)
+        box.add(label(self.t("pressure_tip")))
+        row = Gtk.Box(spacing=12)
+        row.add(label(self.t("pressure_lighter"), "deck-setting-title"))
+        row.pack_start(scale, True, True, 0)
+        row.add(label(self.t("pressure_firmer"), "deck-setting-title"))
+        box.add(row)
+        note = label(self.t("pressure_auto"), "deck-caption")
+        box.add(note)
+        saved = levels.load()
+
+        def display():
+            value.set_text(self.t("pressure_level").format(saved, levels.MAX_LEVEL))
+            default.set_sensitive(saved != levels.DEFAULT_LEVEL)
+
+        def changed(widget):
+            nonlocal saved
+            level = round(widget.get_value())
+            if level == saved:
+                return
+            try:
+                levels.save(level)
+            except (OSError, ValueError):
+                widget.set_value(saved)
+                note.set_text(self.t("pressure_failed"))
+                return
+            saved = level
+            display()
+            note.set_text(self.t("pressure_saved"))
+
+        scale.set_value(saved)
+        display()
+        scale.connect("value-changed", changed)
+        box.set_sensitive(not self.pending)
+        self.body.add(box)
+
     def trackpads_page(self):
-        box = self.card("trackpad_help")
+        top = Gtk.Box(spacing=16)
+        back = self.button("back", lambda: self.navigate("choose"))
+        back.set_sensitive(not self.pending)
+        top.add(back)
+        top.add(label(self.t("trackpad_title"), "deck-heading"))
+        self.body.add(top)
+        self.pressure_control()
+        box = self.card("trackpad_test")
         box.add(label(self.t("trackpad_instructions")))
         box.add(label(self.t("trackpad_probe_scope"), "deck-caption"))
         if self.trackpad_probe_error:
@@ -618,10 +704,10 @@ class KeyboardWindow(Gtk.ApplicationWindow):
                     box.add(label(self.t("trackpad_" + side) + ": " + self.t(key), "deck-setting-title"))
             else:
                 box.add(label(self.t("trackpad_no_reports"), "deck-setting-title"))
-        actions = (self.button("trackpad_check", self.check_trackpads, primary=True),
-                   self.button("back", lambda: self.navigate("choose"), flat=True))
-        self.actions(box, *actions)
-        box.set_sensitive(not self.pending)
+        if self.pending:
+            box.add(label(self.t(self.busy_text), "deck-setting-title"))
+        else:
+            self.actions(box, self.button("trackpad_check", self.check_trackpads))
 
     def reset_trackpads(self):
         if self.pending:
@@ -670,6 +756,10 @@ class KeyboardWindow(Gtk.ApplicationWindow):
                     self.resize(width, self.height_before_setup)
                 self.height_before_setup = None
         self.showing_setup = showing_setup
+        if self.page == "trackpads":
+            self.trackpads_page()
+            self.body.show_all()
+            return
         if self.page == "appearance":
             from appearance_page import AppearancePage
             self.body.add(AppearancePage(self.lang, self.appearance_draft, self.appearance_custom,
@@ -755,8 +845,6 @@ class KeyboardWindow(Gtk.ApplicationWindow):
             self.personal_page()
         elif self.page == "chrome":
             self.chrome_page()
-        elif self.page == "trackpads":
-            self.trackpads_page()
         elif showing_setup:
             self.setup_page()
         elif self.state and self.state["installation"] == "unmanaged":

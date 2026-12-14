@@ -12,7 +12,7 @@ import time
 
 from gi.repository import GLib, GLibUnix
 
-from controller import ChordEdge, DeckFrames, PadPressure, STEAM_UI, SteamLog, StockGate, deck_device, valid_report
+from controller import ChordEdge, DeckFrames, STEAM_UI, SteamLog, StockGate, deck_device, valid_report
 from bridge import PREVIEW_RELEASE_SECONDS
 from output import PANEL_ACTIONS, GamescopeOutput, UnmappedKey
 from overlay import available
@@ -38,7 +38,7 @@ class Pilot:
         self.user_closed_at = self.user_closed_owner = None
         self.next_guard = self.shown_by = 0.0
         self.last_report = self.last_report_at = None
-        self.previous_load = 0
+        self.previous_forces = (0, 0)
         self.displaced = None
         self.touched = self.pressed = self.typed = False
         self.words = TypedContext()
@@ -68,6 +68,7 @@ class Pilot:
             self.stock_request('open')
 
     def _show(self, now, **fields):
+        self.frames.prepare_panel()
         self.token += 1
         self.visible = False
         self.show_pending = True
@@ -115,13 +116,19 @@ class Pilot:
         self.frames.reset()
         self.gate.arm(target, now, ready=self.ready, stock_closed=True)
 
+    @property
+    def previous_load(self):
+        # The last report can predate opening the panel with a new setting.
+        left, right = self.previous_forces
+        rest = self.frames.thresholds.rest
+        return int(left > rest) | (int(right > rest) << 1)
+
     def remember_report(self, packet, now):
         previous = self.last_report
-        self.previous_load = 0
+        self.previous_forces = (0, 0)
         if (previous is not None and self.last_report_at is not None
                 and 0 <= now - self.last_report_at <= PREVIEW_RELEASE_SECONDS):
-            left, right = struct.unpack_from("<HH", previous, 56)
-            self.previous_load = int(left > PadPressure.REST) | (int(right > PadPressure.REST) << 1)
+            self.previous_forces = struct.unpack_from("<HH", previous, 56)
         self.last_report, self.last_report_at = packet, now
         return previous
 
@@ -160,7 +167,7 @@ class Pilot:
 
     def device_lost(self):
         self.last_report = self.last_report_at = None
-        self.previous_load = 0
+        self.previous_forces = (0, 0)
         self.edge.reset()
         self.stop(restore=not self.visible)
 

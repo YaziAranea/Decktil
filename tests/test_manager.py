@@ -3,6 +3,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+from unittest.mock import patch
 import shutil
 import subprocess
 import sys
@@ -164,6 +165,27 @@ def private_session(root):
     probe_attempts = root / "probe-attempts"
     click("trackpad_help")
     assert has_text(window.t("trackpad_instructions")) and not probe_attempts.exists()
+    from src import trackpad_settings
+    def force_scale():
+        return next(child for child in children(window)
+                    if isinstance(child, Gtk.Scale) and child.get_name() == "trackpad-pressure")
+    assert force_scale().get_value() == 5 and not trackpad_settings._path().exists()
+    force_scale().set_value(1)
+    assert trackpad_settings.load() == 1 and has_text(window.t("pressure_saved"))
+    window.language.set_active(1)
+    assert force_scale().get_value() == 1 and has_text("Press force")
+    force_scale().set_value(9)
+    click("back")
+    click("trackpad_help")
+    assert force_scale().get_value() == 9 and trackpad_settings.load() == 9
+    with patch.object(trackpad_settings, "save", side_effect=OSError("read-only")):
+        force_scale().set_value(3)
+        assert has_text(window.t("pressure_failed"))
+        assert force_scale().get_value() == trackpad_settings.load() == 9
+    click("pressure_default")
+    assert force_scale().get_value() == trackpad_settings.load() == 5
+    window.language.set_active(0)
+    assert not attempts.exists() and not probe_attempts.exists()
     click("trackpad_check")
     assert window.pending and has_text(window.t("trackpad_checking"))
     finish()

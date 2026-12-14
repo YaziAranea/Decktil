@@ -35,7 +35,7 @@ UNIT = CONFIG/"systemd/user"/UNIT_NAME
 ROOT = Path.home()/".steam/steam"
 TEMPLATE = ROOT/"controller_base/templates/deck_plasma_keyboard.vdf"
 ABSENT = "__deck_plasma_unset__"
-RUNTIME_FILES = ("bridge.py", "clipboard_text.py", "chord.py", "profile.py", "keyboard.py", "haptics.py", "personal.py",
+RUNTIME_FILES = ("trackpad_settings.py", "bridge.py", "clipboard_text.py", "chord.py", "profile.py", "keyboard.py", "haptics.py", "personal.py",
                  "popup.py", "suppress-steam-osk.js", "field_return.py", "browser-field-return.js", "DeckSelector.qml", "DeckWordRow.qml", "DeckGameWordRow.qml",
                  "appearance.py", "DeckAppearance.qml", "DeckPalette.qml", "DeckAlternates.js", "DeckHold.qml", "DeckKeyHint.qml",
                  "DeckPrediction.js", "DeckGrammar.js", "DeckSuggestions.qml", "DeckWorker.js", "DeckLearning.js", "DeckPersonal.qml", "DeckNumberRow.qml", "DeckPasteKey.qml",
@@ -684,6 +684,7 @@ def runtime_changes(state):
 # The second bridge hash and the two field-return hashes identify the tested
 # pre-release build that preceded the final KWin script lifecycle fix.
 MANUAL_BASELINES = {
+    "trackpad_settings.py": {None},
     "DeckSuggestions.qml": {None},
     "DeckWorker.js": {None},
     "popup.py": {"fceb75d775384e952332ddc9edcd62a0a29720fc0a3cd8f35e69c448ff1b2147"},
@@ -712,7 +713,8 @@ MANUAL_BASELINES = {
                   "4f8c552c2876086b851b9a85d31b73b83a7a6ac34db80f8b1c705d1f58d746e3",
                   "6c5f21c6d9891896a491e8124d9b20d34428d3abcc6822cb368fcd3e625a4138",
                   "520f6ebe46207976b75f2051591ba401d33c88ec29537bf676fb52d1eb1a8004",
-                  "3361f29e8a5c10394c64959717f6738ca3c41eb83248f9261dc0f0c0e76ba340"},
+                  "3361f29e8a5c10394c64959717f6738ca3c41eb83248f9261dc0f0c0e76ba340",
+                  "d474e77712693c000117329cdc13a825a53b85d8d33adc22bfe69001a810d50b"},
     "chord.py": {"15faef7fe5a065b4258474d7ffd13dc65985f622533bff9e50a1f8268c4f9e71",
                  "9b669812600daf5f6dc857a9d79a7ca1d00359fd8774a01ffce8a6dcfb5f7082"},
     "field_return.py": {"b67f64ed57287e1ef39edc9c1b1c684917e89a31869b95ca0b308d14c49ca085",

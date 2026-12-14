@@ -55,6 +55,31 @@ class ManualTests(unittest.TestCase):
         self.assertIsNone(p.target)
         self.assertEqual(self.sent[-1], {'op':'hide'})
 
+    def test_pressure_setting_survives_native_handoff_until_reopen(self):
+        p = self.manual
+        p.event({'op': 'ready', 'xid': 52}, 0)
+        def tap(now):
+            self.sent.clear()
+            for i, force in enumerate((0, 800, 800, 800, 800, 0)):
+                packet = bytearray(report(touch=3))
+                struct.pack_into("<HH", packet, 56, force, force)
+                p.report(bytes(packet), now + i * .004)
+            return [e['values'][5] for e in self.sent if e['op'] == 'frame' and e['values'][5]]
+        with patch("bridge.trackpad_settings.load", return_value=1) as load:
+            self.assertTrue(p.open_for(407, .1))
+            p.event({'op': 'shown', 'token': p.token}, .12)
+            self.assertEqual(tap(.15), [3])
+            load.return_value = 9
+            p.pause_for_native(.2)
+            p.resume_editor(.22)
+            self.assertEqual(tap(.24), [3])
+            load.assert_called_once()
+            p.stop()
+            self.assertTrue(p.open_for(407, .4))
+            p.event({'op': 'shown', 'token': p.token}, .42)
+            self.assertEqual(tap(.45), [])
+            self.assertEqual(load.call_count, 2)
+
     def test_trigger_must_fully_release_after_native_keyboard_interruption(self):
         p = self.manual
         p.event({'op': 'ready', 'xid': 52}, 0)

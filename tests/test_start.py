@@ -50,11 +50,14 @@ class MenuInstallTests(unittest.TestCase):
         runpy.run_path(str(gaming / "install-pilot.py"))["build"](snapshot)
         self.assertTrue((snapshot / "experimental/gaming/panel.qml").is_file())
         self.assertTrue((snapshot / "src/DeckGameWordRow.qml").is_file())
+        self.assertTrue((snapshot / "src/trackpad_settings.py").is_file())
         self.assertFalse((snapshot / "experimental/gaming/x11_session.py").exists())
         self.assertTrue(second.with_name("x11_setup.py").is_file())
         x11 = self.data / "x11 snapshot"
         x11.mkdir()
         runpy.run_path(str(gaming / "install-pilot.py"))["build"](x11, x11=True)
+        self.assertEqual((x11 / "src/trackpad_settings.py").read_bytes(),
+                         (snapshot / "src/trackpad_settings.py").read_bytes())
         for name in ("x11_session.py", "x11_output.py", "x11_field.py"):
             self.assertEqual((x11 / "experimental/gaming" / name).read_bytes(), (gaming / name).read_bytes())
         for unit in ("decktil-bigpicture.service", "decktil-gaming-pilot.service"):

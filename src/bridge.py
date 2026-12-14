@@ -25,6 +25,7 @@ from field_return import BrowserFieldReturn, check_empty_async
 from haptics import TrackpadFeedback
 from popup import SteamPopupGuard
 import personal
+import trackpad_settings
 import profile as mapping
 
 INTERFACE = "local.deck.PlasmaKeyboard"
@@ -68,15 +69,42 @@ def trigger_mask(report, previous):
     return mask
 
 
+@dataclass(frozen=True)
+class PressureThresholds:
+    press: int
+    rest: int
+    release: int
+
+
+# Force units from the Deck's sensors. The middle step preserves v0.11.3.
+# A resting thumb must rearm even on light settings. Keep a separate, lower
+# threshold for immediate release so pressure noise cannot repeat a letter.
+PRESSURE_LEVELS = (
+    PressureThresholds(640, 470, 235),
+    PressureThresholds(710, 520, 260),
+    PressureThresholds(780, 575, 285),
+    PressureThresholds(860, 635, 315),
+    PressureThresholds(950, 700, 350),
+    PressureThresholds(1100, 780, 390),
+    PressureThresholds(1300, 860, 430),
+    PressureThresholds(1550, 950, 475),
+    PressureThresholds(1850, 1050, 525),
+)
+DEFAULT_PRESSURE = PRESSURE_LEVELS[trackpad_settings.DEFAULT_LEVEL - 1]
+
+
+def configured_pressure():
+    # Sample once per panel, never during a gesture or in the 250 Hz HID loop.
+    return PRESSURE_LEVELS[trackpad_settings.load() - 1]
+
+
 class PadPressure:
     """Recognize a light press without turning a passing thumb into a click."""
-    PRESS = 950
-    RELEASE = 350
-    REST = 700  # The thumb can stay on the pad between taps.
     STABLE_REPORTS = 3  # About 8 ms from first to third on the built-in Deck.
     MAX_TRAVEL = 1100  # Allow a small tremor, but reject a deliberate slide.
 
-    def __init__(self):
+    def __init__(self, thresholds=DEFAULT_PRESSURE):
+        self.thresholds = thresholds
         self.missing = 0
         self.physical_down = False
         self.release()
@@ -91,13 +119,13 @@ class PadPressure:
     def feed(self, touched, force, position, baseline, physical_down):
         physical_release = self.physical_down and not physical_down
         self.physical_down = physical_down
-        if baseline and force > self.REST:
+        if baseline and force > self.thresholds.rest:
             # A first sample may be a held thumb between contacts. Wait for
             # relaxation instead of turning the returning contact into a tap.
             self.down = True
         if not touched:
             # One missing contact bit is common during a firm press.
-            if (self.missing and force <= self.REST) or (physical_release and force <= self.RELEASE):
+            if (self.missing and force <= self.thresholds.rest) or (physical_release and force <= self.thresholds.release):
                 self.release()
             self.samples = self.resting = 0
             self.missing += 1
@@ -105,16 +133,16 @@ class PadPressure:
         self.missing = 0
         # Full release is immediate. Two relaxed samples rearm a resting
         # thumb without turning a single pressure dip into a second letter.
-        self.resting = self.resting + 1 if force <= self.REST else 0
-        if force <= self.RELEASE or self.resting >= 2:
+        self.resting = self.resting + 1 if force <= self.thresholds.rest else 0
+        if force <= self.thresholds.release or self.resting >= 2:
             self.release()
-        elif (physical_down or physical_release) and force >= self.PRESS:
+        elif (physical_down or physical_release) and force >= self.thresholds.press:
             # A switch or trigger can complete the same press before its
             # pressure samples settle, including a squeeze arriving in the
             # very same report as trigger release. Require relaxation first.
             self.down = True
         elif not self.down and not self.dragged:
-            if force < self.PRESS:
+            if force < self.thresholds.press:
                 self.samples = 0
             else:
                 if not self.samples:
@@ -138,15 +166,15 @@ class PadPressure:
     def holds_through_dropout(self, force):
         # Preserve an existing long press for at most two missing contact
         # reports. This never supplies a coordinate or a new selection.
-        return self.down and 0 < self.missing <= 2 and force > self.REST
+        return self.down and 0 < self.missing <= 2 and force > self.thresholds.rest
 
 
-def preload_mask(forces, touches, held, previous):
+def preload_mask(forces, touches, held, previous, thresholds=DEFAULT_PRESSURE):
     """One soft detent while pressing into each trackpad, rearmed on relaxation."""
     mask = 0
     for side, force in enumerate(forces):
         bit = 1 << side
-        threshold = PadPressure.REST + 1 if previous & bit else PadPressure.PRESS
+        threshold = thresholds.rest + 1 if previous & bit else thresholds.press
         if touches & bit and (force >= threshold or held & bit):
             mask |= bit
     return mask
@@ -160,6 +188,8 @@ def display_force(raw):
 
 
 class Bridge(dbus.service.Object):
+    thresholds = DEFAULT_PRESSURE
+
     def __init__(self, bus):
         self.name = dbus.service.BusName(INTERFACE, bus, do_not_queue=True)
         super().__init__(self.name, "/Pads")
@@ -196,7 +226,7 @@ class Bridge(dbus.service.Object):
         self.desktop_erase_until = 0.0
         self.held_triggers = 0
         self.preloaded = 0
-        self.pressure = (PadPressure(), PadPressure())
+        self.pressure = (PadPressure(self.thresholds), PadPressure(self.thresholds))
         self.feedback = TrackpadFeedback()
         self.frame_serial = 0
         self.recent_frames = {}
@@ -539,7 +569,7 @@ class Bridge(dbus.service.Object):
                     contacts = (report[10] >> 3) & 3
                     now = time.monotonic()
                     if not self.preview_baseline or now - self.preview_baseline[0] > PREVIEW_RELEASE_SECONDS:
-                        self.pressure = (PadPressure(), PadPressure())
+                        self.pressure = (PadPressure(self.thresholds), PadPressure(self.thresholds))
                     loads = 0
                     for side, force in enumerate(struct.unpack_from("<HH", report, 56)):
                         bit = 1 << side
@@ -563,7 +593,7 @@ class Bridge(dbus.service.Object):
                 hold_grace = 0
                 if route_pads:
                     if previous is None:
-                        self.pressure = (PadPressure(), PadPressure())
+                        self.pressure = (PadPressure(self.thresholds), PadPressure(self.thresholds))
                     for side, pad in enumerate(self.pressure):
                         bit = 1 << side
                         point = coords[side * 2:side * 2 + 2]
@@ -585,7 +615,7 @@ class Bridge(dbus.service.Object):
                 # A brief detent marks the start of pressure. Only a confirmed
                 # selection earns the stronger click.
                 prior_load = self.preloaded if previous is not None else 0
-                self.preloaded = preload_mask(raw_force, touches, down, prior_load)
+                self.preloaded = preload_mask(raw_force, touches, down, prior_load, self.thresholds)
                 preload = self.preloaded & ~prior_load & ~down if previous is not None else 0
                 force = tuple(display_force(value) if touches & (1 << side) else 0
                               for side, value in enumerate(raw_force))
@@ -619,7 +649,7 @@ class Bridge(dbus.service.Object):
                     if route_pads:
                         self.recent_frames[serial] = info
                     for side in (0, 1):
-                        if press & (1 << side) and (clicks & (1 << side) or raw_force[side] >= PadPressure.PRESS):
+                        if press & (1 << side) and (clicks & (1 << side) or raw_force[side] >= self.thresholds.press):
                             self.force_samples[side] = info
                     self.Frame(*frame[:5], press | (preload << 2), *frame[5:], serial)
                     self.last_send, self.last_frame = now, frame
@@ -650,6 +680,8 @@ class Bridge(dbus.service.Object):
             state = {}
             self.visible = False
         if self.visible and not was_visible:
+            self.thresholds = configured_pressure()
+            self.preview_baseline = None
             self.field_return.cancel()
             self.profile_open_after = time.monotonic() + PROFILE_SETTLE_SECONDS
             self.retry = 0.0
