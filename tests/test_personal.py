@@ -6,6 +6,7 @@ from pathlib import Path
 import sqlite3
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -149,6 +150,61 @@ class PersonalDictionary(unittest.TestCase):
             list(pool.map(type_once, range(18)))
         with closing(sqlite3.connect(self.db)) as db:
             self.assertEqual(db.execute("SELECT uses FROM entries").fetchall(), [(18,)])
+
+    def test_only_foreground_typing_uses_the_short_busy_timeout(self):
+        with patch.object(sqlite3, "connect", wraps=sqlite3.connect) as connect:
+            personal.set_enabled(True)
+            self.assertTrue(personal.enabled())
+            self.assertEqual([c.kwargs["timeout"] for c in connect.call_args_list], [.15, .15])
+            connect.reset_mock()
+            token = personal.session()
+            personal.learn(token, "en", "", "", "quiet")
+            personal.suggestions("en", "", "", "q")
+            self.assertLessEqual(personal.INPUT_TIMEOUT, .005)
+            self.assertEqual([c.kwargs["timeout"] for c in connect.call_args_list], [personal.INPUT_TIMEOUT] * 3)
+            connect.reset_mock()
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                self.assertEqual(pool.submit(personal.session).result(), token)
+                pool.submit(personal.learn, token, "en", "", "", "quick").result()
+                pool.submit(personal.suggestions, "en", "", "", "q").result()
+            personal.clear()
+            self.assertEqual([c.kwargs["timeout"] for c in connect.call_args_list], [.15] * 4)
+
+    def test_busy_begin_and_commit_retry_the_complete_word_once(self):
+        personal.set_enabled(True)
+        token = personal.session()
+        for begin, word in (("BEGIN EXCLUSIVE", "start"), ("BEGIN", "commit")):
+            with self.subTest(begin=begin), closing(sqlite3.connect(self.db)) as lock:
+                lock.execute(begin)
+                lock.execute("SELECT count(*) FROM entries").fetchone()
+                personal.learn(token, "en", "test", "the", word)
+                self.assertIsNone(lock.execute("SELECT word FROM entries WHERE word=?", (word,)).fetchone())
+                lock.rollback()
+                personal._retries.submit(lambda: None).result(timeout=2)
+                self.assertEqual(lock.execute("SELECT uses FROM entries WHERE word=?", (word,)).fetchall(),
+                                 [(1,), (1,), (1,)])
+
+    def test_delayed_retry_cannot_relearn_after_pause_or_clear(self):
+        personal.set_enabled(True)
+        for action in ("pause", "clear"):
+            with self.subTest(action=action), closing(sqlite3.connect(self.db)) as lock:
+                token = personal.session()
+                gate = threading.Event()
+                personal._retries.submit(gate.wait, 2)
+                try:
+                    lock.execute("BEGIN IMMEDIATE")
+                    personal.learn(token, "ru", "", "", "подсказка")
+                    lock.rollback()
+                    if action == "clear":
+                        personal.clear()
+                    else:
+                        personal.set_enabled(False)
+                        personal.set_enabled(True)
+                    self.assertNotEqual(token, personal.session())
+                finally:
+                    gate.set()
+                    personal._retries.submit(lambda: None).result(timeout=2)
+                self.assertEqual(personal.suggestions("ru", "", "", "по"), [])
 
     def test_bridge_hides_suggestions_and_drops_input_while_inactive(self):
         personal.set_enabled(True)

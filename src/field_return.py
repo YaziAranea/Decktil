@@ -161,8 +161,9 @@ class BrowserFieldReturn(dbus.service.Object):
         self.pending_open = None
         self.ticket = None
         self.source_dir = None
-        self.scripting = dbus.Interface(bus.get_object("org.kde.KWin", "/Scripting", introspect=False),
-                                        "org.kde.kwin.Scripting")
+        self.scripting = dbus.Interface(
+            bus.get_object("org.kde.KWin", "/Scripting", introspect=False, follow_name_owner_changes=True),
+            "org.kde.kwin.Scripting")
         GLib.idle_add(self._configure, self.generation)
 
     def arm(self):

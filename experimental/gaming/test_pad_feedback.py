@@ -21,6 +21,25 @@ class PadFeedbackTests(unittest.TestCase):
         self.send = self.frames.feedback.send = Mock()
         self.frames.feed(report(), 0)
 
+    def test_release_at_rest_and_trigger_transfer_are_independent(self):
+        edges = []
+        for i, (trigger, pressure) in enumerate(((12000, 560), (0, 1200), (0, 1300), (0, 1200),
+                                                (0, 580), (0, 610), (0, 950), (0, 980), (0, 960))):
+            sample = self.frames.feed(pad(1, triggers=(trigger, 0), force=(pressure, 0)), .1 + i * .004)
+            if sample and sample[5]:
+                edges.append(i)
+        self.assertEqual(edges, [0, 8])
+
+    def test_two_missing_contact_bits_do_not_end_a_long_hold(self):
+        for i in range(3):
+            self.frames.feed(pad(1, force=(1100, 0)), .1 + i * .004)
+        for i in range(2):
+            self.frames.feed(pad(0, force=(1100, 0)), .112 + i * .004)
+            self.assertEqual(self.frames.last[5], 1)
+        restored = self.frames.feed(pad(1, force=(1100, 0)), .12)
+        self.assertEqual(restored[5:7], (0, 1))
+        self.assertEqual(self.frames.feed(pad(0), .124)[6], 0)
+
     def test_pressure_moves_preview_without_vibrating_until_a_confirmed_key(self):
         touch = self.frames.feed(pad(1), .1)
         self.frames.confirm(touch[-1], 0, 3, .101)

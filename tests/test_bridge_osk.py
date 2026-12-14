@@ -132,7 +132,7 @@ class DesktopOskHandoff(unittest.TestCase):
         self.addCleanup(os.close, wr)
         a.fd = rd
         def report(x=False, *, b=False, guide=False, pad=False, touches=None, clicks=0,
-                   triggers=(0, 0), queued=False):
+                   triggers=(0, 0), force=(0, 0), xy=(0, 0, 0, 0), queued=False):
             data = bytearray(64)
             data[:4] = bytes((1, 0, 9, 64))
             data[8] = (0x40 if x else 0) | (0x20 if b else 0)
@@ -140,11 +140,65 @@ class DesktopOskHandoff(unittest.TestCase):
             if touches is None:
                 touches = clicks = int(pad)
             data[10] = (touches << 3) | (clicks << 1)
+            struct.pack_into("<hhhh", data, 16, *xy)
             struct.pack_into("<HH", data, 44, *triggers)
+            struct.pack_into("<HH", data, 56, *force)
             os.write(wr, data)
             if not queued:
                 a.read_reports(rd, GLib.IO_IN)
         return report
+
+    def test_soft_taps_rearm_under_resting_thumbs_and_skip_swipes(self):
+        report = self.physical_reports()
+        report()
+        for x in range(0, 2400, 240):
+            report(touches=1, force=(1100, 0), xy=(x, 0, 0, 0))
+        for _ in range(2):
+            report(touches=3, force=(580, 590))
+        for _ in range(3):
+            for force in (1050, 1250, 1100, 610, 1300, 620, 610):
+                report(touches=3, force=(force, force))
+        frames = [c.args for c in self.adapter.Frame.call_args_list]
+        self.assertEqual([r[5] & 3 for r in frames if r[5] & 3], [3, 3, 3])
+        self.assertEqual(frames[-1][6], 0)
+
+    def test_preview_pressure_dip_cannot_select_a_key_after_the_pin(self):
+        report = self.physical_reports()
+        complete = self.start_enter()
+        report(touches=3, force=(1300, 0))
+        report(touches=3, force=(580, 0))
+        complete()
+        for _ in range(4):
+            report(touches=3, force=(1300, 1100))
+        reports = [c.args[5] & 3 for c in self.adapter.Frame.call_args_list]
+        self.assertEqual([mask for mask in reports if mask], [2])
+
+    def test_initial_partial_trigger_must_relax_before_first_letter(self):
+        report = self.physical_reports()
+        for force in (5500, 11000, 0, 11000):
+            report(touches=1, triggers=(force, 0))
+        self.assertEqual([c.args[5] for c in self.adapter.Frame.call_args_list if c.args[5]], [1])
+
+    def test_silent_stream_reopens_only_the_bridge_handle_and_forgets_holds(self):
+        a = self.adapter
+        a.watch, a.last_report_at, a.panel_epoch = 17, 10., 2
+        a.last_down = 1
+        a.popup_guard, a.visibility = Mock(), Mock()
+        a.validate_profile = Mock()
+        with patch.object(bridge.time, "clock_gettime", return_value=12.1), \
+                patch.object(bridge.GLib, "source_remove") as remove, \
+                patch.object(bridge.GLib, "io_add_watch", return_value=19), \
+                patch.object(bridge, "deck_device", return_value="/dev/mockpad"), \
+                patch.object(bridge.os, "open", return_value=105) as attach, \
+                patch.object(bridge.os, "close") as detach:
+            a.maintenance()
+            a.maintenance()
+        remove.assert_called_once_with(17)
+        detach.assert_called_once_with(101)
+        attach.assert_called_once()
+        self.assertEqual((a.fd, a.watch), (105, 19))
+        self.assertFalse(a.can_route())
+        self.assertIsNone(a.last_down)
 
     def test_big_picture_closes_pending_plasma_and_leaves_native_pads(self):
         a = self.adapter

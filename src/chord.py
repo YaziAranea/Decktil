@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import threading
 import time
 
 import dbus
@@ -113,7 +114,10 @@ class SteamChord:
             and bool(os.environ.get("DISPLAY"))
             and os.path.isfile("/usr/bin/xdotool")
         )
-        proxy = session_bus.get_object("org.kde.KWin", "/VirtualKeyboard", introspect=False)
+        # The user service can start before KWin or outlive a compositor
+        # restart. Bind to its well-known name instead of a single owner.
+        proxy = session_bus.get_object("org.kde.KWin", "/VirtualKeyboard", introspect=False,
+                                       follow_name_owner_changes=True)
         self.properties = dbus.Interface(proxy, "org.freedesktop.DBus.Properties")
         self.panel = dbus.Interface(proxy, KEYBOARD_INTERFACE)
         self.stage = None
@@ -134,6 +138,7 @@ class SteamChord:
         self.binding_stamp = None
         self.x_enabled = False
         self.next_reconcile = 0
+        self.window_probe = None
         self.log_identity = None
         self.log_offset = 0
         self.log_fragment = b""
@@ -148,6 +153,7 @@ class SteamChord:
             atexit.register(self._restore_mode)
 
     def reset(self):
+        self.window_probe = None
         if self.timer:
             GLib.source_remove(self.timer)
             self.timer = 0
@@ -214,11 +220,41 @@ class SteamChord:
     def reconcile(self, visible):
         """Remove a lingering Steam keyboard without dismissing the editor's panel."""
         now = time.monotonic()
-        if not self.enabled or self.client_ui or now < self.next_reconcile:
+        if not self.enabled or self.client_ui or not (self.stock_open or visible):
+            self.window_probe = None
+            return
+        if now < self.next_reconcile or self.window_probe is not None:
             return
         self.next_reconcile = now + 0.4
-        if (self.stock_open or visible) and _steam_keyboard() is not None:
-            self._close_stock(now)
+        # Only the fallback XWayland window search can block on xdotool. The
+        # primary OSK event path continues to close Steam's popup immediately.
+        token = self.window_probe = object()
+        owner = self.log_identity
+
+        def finish(found):
+            if self.window_probe is not token:
+                return GLib.SOURCE_REMOVE
+            self.window_probe = None
+            if (found and self.enabled and not self.client_ui and self.log_identity == owner
+                    and time.monotonic() - now < .4):
+                try:
+                    if not mapping.running_game() and (self.stock_open or self._state().get("visible")):
+                        self._close_stock(time.monotonic())
+                except OSError:
+                    pass
+            return GLib.SOURCE_REMOVE
+
+        def search():
+            found = False
+            try:
+                found = _steam_keyboard() is not None
+            finally:
+                GLib.idle_add(finish, found)
+
+        try:
+            threading.Thread(target=search, daemon=True, name="decktil-window").start()
+        except RuntimeError:
+            self.window_probe = None
 
     def _close_stock(self, now):
         if now >= self.close_after:

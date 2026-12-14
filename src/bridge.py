@@ -35,6 +35,7 @@ OSK_INPUT_SECONDS = 1.2
 PROFILE_SETTLE_SECONDS = .045
 PROFILE_OSK_GRACE_SECONDS = .50
 PREVIEW_RELEASE_SECONDS = .025
+HID_SILENCE_SECONDS = 2.0
 ERASE_BUTTON = 16  # Frame bit reserved for physical X on an open panel.
 
 
@@ -67,12 +68,85 @@ def trigger_mask(report, previous):
     return mask
 
 
+class PadPressure:
+    """Recognize a light press without turning a passing thumb into a click."""
+    PRESS = 950
+    RELEASE = 350
+    REST = 700  # The thumb can stay on the pad between taps.
+    STABLE_REPORTS = 3  # About 8 ms from first to third on the built-in Deck.
+    MAX_TRAVEL = 1100  # Allow a small tremor, but reject a deliberate slide.
+
+    def __init__(self):
+        self.missing = 0
+        self.physical_down = False
+        self.release()
+
+    def release(self):
+        self.down = self.dragged = False
+        self.samples = self.resting = 0
+        self.origin = (0, 0)
+        self.previous = (0, 0)
+        self.motion = (0, 0)
+
+    def feed(self, touched, force, position, baseline, physical_down):
+        physical_release = self.physical_down and not physical_down
+        self.physical_down = physical_down
+        if baseline and force > self.REST:
+            # A first sample may be a held thumb between contacts. Wait for
+            # relaxation instead of turning the returning contact into a tap.
+            self.down = True
+        if not touched:
+            # One missing contact bit is common during a firm press.
+            if (self.missing and force <= self.REST) or (physical_release and force <= self.RELEASE):
+                self.release()
+            self.samples = self.resting = 0
+            self.missing += 1
+            return self.down
+        self.missing = 0
+        # Full release is immediate. Two relaxed samples rearm a resting
+        # thumb without turning a single pressure dip into a second letter.
+        self.resting = self.resting + 1 if force <= self.REST else 0
+        if force <= self.RELEASE or self.resting >= 2:
+            self.release()
+        elif (physical_down or physical_release) and force >= self.PRESS:
+            # A switch or trigger can complete the same press before its
+            # pressure samples settle, including a squeeze arriving in the
+            # very same report as trigger release. Require relaxation first.
+            self.down = True
+        elif not self.down and not self.dragged:
+            if force < self.PRESS:
+                self.samples = 0
+            else:
+                if not self.samples:
+                    self.origin = position
+                    self.previous = position
+                    self.motion = (0, 0)
+                delta = (position[0] - self.previous[0], position[1] - self.previous[1])
+                drifting = any(abs(d) >= 200 and abs(old) >= 200 and (d > 0) == (old > 0)
+                               for d, old in zip(delta, self.motion))
+                self.motion, self.previous = delta, position
+                if (abs(position[0] - self.origin[0]) > self.MAX_TRAVEL
+                        or abs(position[1] - self.origin[1]) > self.MAX_TRAVEL
+                        or (drifting and self.samples >= self.STABLE_REPORTS)):
+                    self.dragged = True  # Wait for relaxation before rearming.
+                else:
+                    self.samples += 1
+                    # Give directional movement one more report to settle.
+                    self.down = self.samples >= self.STABLE_REPORTS and not drifting
+        return self.down
+
+    def holds_through_dropout(self, force):
+        # Preserve an existing long press for at most two missing contact
+        # reports. This never supplies a coordinate or a new selection.
+        return self.down and 0 < self.missing <= 2 and force > self.REST
+
+
 def preload_mask(forces, touches, held, previous):
     """One soft detent while pressing into each trackpad, rearmed on relaxation."""
     mask = 0
     for side, force in enumerate(forces):
         bit = 1 << side
-        threshold = 350 if previous & bit else 950
+        threshold = PadPressure.REST + 1 if previous & bit else PadPressure.PRESS
         if touches & bit and (force >= threshold or held & bit):
             mask |= bit
     return mask
@@ -98,6 +172,7 @@ class Bridge(dbus.service.Object):
         self.codex_panel_limit = 0
         self.props = self.chord.properties
         self.fd = None
+        self.last_report_at = None
         self.steam_pid = None
         self.watch = 0
         self.visible = False
@@ -121,6 +196,7 @@ class Bridge(dbus.service.Object):
         self.desktop_erase_until = 0.0
         self.held_triggers = 0
         self.preloaded = 0
+        self.pressure = (PadPressure(), PadPressure())
         self.feedback = TrackpadFeedback()
         self.frame_serial = 0
         self.recent_frames = {}
@@ -394,6 +470,7 @@ class Bridge(dbus.service.Object):
             os.close(self.fd)
             self.fd = None
         self.chord.reset()
+        self.last_report_at = None
         self.stop_input()
 
     def read_reports(self, fd, condition):
@@ -407,7 +484,10 @@ class Bridge(dbus.service.Object):
                     break
                 if not report:
                     raise OSError("Deck disconnected")
-                if len(report) != 64 or report[:4] != b"\x01\x00\x09\x40" or self.locked or self.in_game:
+                if len(report) != 64 or report[:4] != b"\x01\x00\x09\x40":
+                    continue
+                self.last_report_at = time.clock_gettime(time.CLOCK_BOOTTIME)
+                if self.locked or self.in_game:
                     continue
                 x_down = bool(report[8] & 0x40)
                 guide_down = bool(report[9] & 0x20)
@@ -456,19 +536,42 @@ class Bridge(dbus.service.Object):
                     # release, never generates a click or starts a hold.
                     triggers = trigger_mask(report, 3)
                     held = ((report[10] >> 1) & 3) | triggers
-                    self.preview_baseline = (time.monotonic(), held, triggers)
+                    contacts = (report[10] >> 3) & 3
+                    now = time.monotonic()
+                    if not self.preview_baseline or now - self.preview_baseline[0] > PREVIEW_RELEASE_SECONDS:
+                        self.pressure = (PadPressure(), PadPressure())
+                    loads = 0
+                    for side, force in enumerate(struct.unpack_from("<HH", report, 56)):
+                        bit = 1 << side
+                        if self.pressure[side].feed(contacts & bit, force, (0, 0), True, held & bit):
+                            loads |= bit
+                    self.preview_baseline = (now, held | loads, triggers, loads)
                 touches = ((report[10] >> 3) & 3) if route_pads or preview else 0
                 if preview and not touches and (self.last_frame is None or not self.last_frame[4]):
                     continue
                 clicks = ((report[10] >> 1) & 3) if route_pads else 0
                 previous = self.last_down
-                prior_triggers = self.held_triggers if previous is not None else 0
+                prior_triggers = self.held_triggers if previous is not None else 3
                 self.held_triggers = trigger_mask(report, prior_triggers) if route_pads else 0
-                # A trigger and a pad click share one press cycle per side;
+                # A trigger, pressure and a switch share one press cycle per side;
                 # only the actual trigger state controls its analog hysteresis.
                 # Losing capacitive contact for one report is not a release
                 # of a physical click. Only a touched pad can select a key.
-                down = self.last_down = self.held_triggers | clicks
+                coords = struct.unpack_from("<hhhh", report, 16)
+                raw_force = struct.unpack_from("<HH", report, 56) if route_pads else (0, 0)
+                physical = down = self.held_triggers | clicks
+                hold_grace = 0
+                if route_pads:
+                    if previous is None:
+                        self.pressure = (PadPressure(), PadPressure())
+                    for side, pad in enumerate(self.pressure):
+                        bit = 1 << side
+                        point = coords[side * 2:side * 2 + 2]
+                        if pad.feed(touches & bit, raw_force[side], point, previous is None, physical & bit):
+                            down |= bit
+                            if self.last_frame and self.last_frame[5] & bit and pad.holds_through_dropout(raw_force[side]):
+                                hold_grace |= bit
+                self.last_down = down
                 press = (down & ~previous) & touches if previous is not None else 0
                 if x_down and not guide_down and not preview:
                     if erase_edge and self.recovery_editor():
@@ -479,23 +582,21 @@ class Bridge(dbus.service.Object):
                 if press and not self.ready and not self.recovery_editor():
                     self.stop_input()
                     continue
-                coords = struct.unpack_from("<hhhh", report, 16)
-                raw_force = struct.unpack_from("<HH", report, 56) if route_pads else (0, 0)
-                # The firmware decides the actual pad click. The lower threshold
-                # provides tactile travel without a second keypress. Latching it
-                # prevents pressure noise or holding the key from buzzing.
+                # A brief detent marks the start of pressure. Only a confirmed
+                # selection earns the stronger click.
                 prior_load = self.preloaded if previous is not None else 0
                 self.preloaded = preload_mask(raw_force, touches, down, prior_load)
                 preload = self.preloaded & ~prior_load & ~down if previous is not None else 0
                 force = tuple(display_force(value) if touches & (1 << side) else 0
                               for side, value in enumerate(raw_force))
-                frame = (*coords, touches, down & (touches | ERASE_BUTTON), *force) if touches or down & ERASE_BUTTON else (0,) * 8
+                held = down & (touches | hold_grace | ERASE_BUTTON)
+                frame = (*coords, touches, held, *force) if touches or held else (0,) * 8
                 now = time.monotonic()
                 for side, sample in enumerate(self.force_samples):
                     if sample is None:
                         continue
                     bit = 1 << side
-                    if not clicks & touches & bit or press & bit or now - sample.time > PRESS_SAMPLE_SECONDS:
+                    if not down & touches & bit or press & bit or now - sample.time > PRESS_SAMPLE_SECONDS:
                         self.force_samples[side] = None
                     else:
                         sample.force[side] = max(sample.force[side], raw_force[side])
@@ -518,7 +619,7 @@ class Bridge(dbus.service.Object):
                     if route_pads:
                         self.recent_frames[serial] = info
                     for side in (0, 1):
-                        if press & clicks & (1 << side):
+                        if press & (1 << side) and (clicks & (1 << side) or raw_force[side] >= PadPressure.PRESS):
                             self.force_samples[side] = info
                     self.Frame(*frame[:5], press | (preload << 2), *frame[5:], serial)
                     self.last_send, self.last_frame = now, frame
@@ -675,7 +776,7 @@ class Bridge(dbus.service.Object):
                     self.last_down = self.last_frame = None
                     self.held_triggers = self.preloaded = 0
                     if baseline and 0 <= now - baseline[0] <= PREVIEW_RELEASE_SECONDS:
-                        self.last_down, self.held_triggers = baseline[1:]
+                        self.last_down, self.held_triggers, self.preloaded = baseline[1:]
                     self.feedback.begin()
                     opened = self.profile_open_after - PROFILE_SETTLE_SECONDS
                     log.info("Deck input active for Plasma Keyboard (%.0f ms after show)", (now - opened) * 1000)
@@ -772,7 +873,13 @@ class Bridge(dbus.service.Object):
         except OSError:
             self.game_running = True
         self.update_input_owner()
-        if self.fd is not None and (pid != self.steam_pid or self.locked):
+        # Suspend can leave a valid descriptor without any more reports or
+        # hangup event. Reopen our own handle only. Do not reset the device.
+        silent = (self.last_report_at is not None and
+                  time.clock_gettime(time.CLOCK_BOOTTIME) - self.last_report_at > HID_SILENCE_SECONDS)
+        if self.fd is not None and (pid != self.steam_pid or self.locked or silent):
+            if silent and not self.locked and pid == self.steam_pid:
+                log.info("Controller reports paused, reopening the Decktil input stream")
             if self.watch:
                 GLib.source_remove(self.watch)
                 self.watch = 0
@@ -787,6 +894,7 @@ class Bridge(dbus.service.Object):
                         self.fd = os.open(path, os.O_RDWR | flags)
                     except PermissionError:
                         self.fd = os.open(path, os.O_RDONLY | flags)
+                    self.last_report_at = time.clock_gettime(time.CLOCK_BOOTTIME)
                     self.watch = GLib.io_add_watch(self.fd, GLib.PRIORITY_DEFAULT,
                                                    GLib.IO_IN | GLib.IO_ERR | GLib.IO_HUP,
                                                    self.read_reports)

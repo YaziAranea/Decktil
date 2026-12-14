@@ -8,7 +8,7 @@ import time
 
 # Share the desktop trigger hysteresis, visual pressure scale and Deck detection.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-from bridge import ERASE_BUTTON, deck_device, display_force, trigger_mask
+from bridge import ERASE_BUTTON, PadPressure, deck_device, display_force, trigger_mask
 from haptics import TrackpadFeedback
 
 
@@ -35,58 +35,6 @@ class ChordEdge:
         return previous is False and self.x_down and bool(report[9] & 0x20)
 
 
-class PadPressure:
-    """Recognize a light press without turning a passing thumb into a click."""
-    # Match the desktop bridge's light haptic detent and its release threshold.
-    PRESS = 950
-    RELEASE = 350
-    STABLE_REPORTS = 3  # About 8 ms from first to third on the built-in Deck.
-    MAX_TRAVEL = 1600  # About 2.4% of the trackpad's coordinate range.
-
-    def __init__(self):
-        self.missing = False
-        self.physical_down = False
-        self.release()
-
-    def release(self):
-        self.down = self.dragged = False
-        self.samples = 0
-        self.origin = (0, 0)
-
-    def feed(self, touched, force, position, baseline, physical_down):
-        physical_release = self.physical_down and not physical_down
-        self.physical_down = physical_down
-        if not touched:
-            # One missing contact bit is common during a firm press.
-            if self.missing or (physical_release and force <= self.RELEASE):
-                self.release()
-            self.samples = 0
-            self.missing = True
-            return self.down
-        self.missing = False
-        if force <= self.RELEASE:
-            self.release()
-        elif physical_down and force >= self.PRESS:
-            # A switch or trigger can complete the same press before its
-            # pressure samples settle. Keep the cycle latched until relaxation.
-            self.down = True
-        elif not self.down and not self.dragged:
-            if force < self.PRESS:
-                self.samples = 0
-            elif baseline:
-                self.down = True  # Never select from pressure held before show.
-            else:
-                if not self.samples:
-                    self.origin = position
-                if (abs(position[0] - self.origin[0]) > self.MAX_TRAVEL
-                        or abs(position[1] - self.origin[1]) > self.MAX_TRAVEL):
-                    self.dragged = True  # Wait for relaxation before rearming.
-                else:
-                    self.samples += 1
-                    self.down = self.samples >= self.STABLE_REPORTS
-        return self.down
-
-
 class DeckFrames:
     """Make DeckSelector frames only while the supervisor owns the panel."""
     def __init__(self, haptic_device=None):
@@ -108,6 +56,13 @@ class DeckFrames:
     def begin(self):
         if self.haptic_device is not None:
             self.feedback.begin()
+
+    def prime(self, packet, now, previous_load):
+        # An isolated low-pressure sample just before a handoff is not a
+        # release. Carry over only the per-side pressure state, never an edge.
+        for side, pad in enumerate(self.pressure):
+            pad.down = bool(previous_load & (1 << side))
+        self.feed(packet, now)
 
     def confirm(self, serial, clicked, cues, now):
         if not all(type(n) is int for n in (serial, clicked, cues)) or not (0 <= clicked <= 3 and 0 <= cues <= 15):
@@ -145,16 +100,19 @@ class DeckFrames:
         # Track the physical switch through a momentary loss of touch. Only a
         # new down edge on a touched pad may select a key.
         down = self.triggers | clicks
+        hold_grace = 0
         for side, pad in enumerate(self.pressure):
             bit = 1 << side
             point = position[side * 2:side * 2 + 2]
             if pad.feed(touches & bit, forces[side], point, self.down is None, down & bit):
                 down |= bit
+                if self.last and self.last[5] & bit and pad.holds_through_dropout(forces[side]):
+                    hold_grace |= bit
         # The open panel uses the same X / Backspace gesture as desktop.
         # A held pad needs a contact; the physical X button works independently.
         if report[8] & 0x40:
             down |= ERASE_BUTTON
-        held = down & (touches | ERASE_BUTTON)
+        held = down & (touches | hold_grace | ERASE_BUTTON)
         pressed = held & ~self.down if self.down is not None else 0
         self.down = down
         scaled = tuple(display_force(value) if touches & (1 << i) else 0

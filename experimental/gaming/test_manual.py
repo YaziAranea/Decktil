@@ -1,3 +1,4 @@
+import struct
 import subprocess
 import unittest
 from unittest.mock import Mock, patch
@@ -83,6 +84,18 @@ class ManualTests(unittest.TestCase):
         p.report(report(touch=3, triggers=(0, 4199)), .25)
         p.report(report(touch=3, triggers=(0, 8200)), .254)
         self.assertEqual(self.sent[-1]['values'][5:7], (2, 2))
+
+    def test_one_low_sample_at_show_does_not_replay_an_earlier_pressure_press(self):
+        p = self.manual
+        p.event({'op': 'ready', 'xid': 52}, 0)
+        self.assertTrue(p.open_for(407, .2))
+        for index, force in enumerate((1200, 610, 1200, 1100, 1200, 1300)):
+            packet = bytearray(report(touch=1))
+            struct.pack_into("<H", packet, 56, force)
+            p.report(bytes(packet), .22 + index * .004)
+            if index == 1:
+                p.event({'op': 'shown', 'token': p.token}, .225)
+        self.assertFalse(any(event['values'][5] for event in self.sent if event.get('op') == 'frame'))
 
     def test_mapping_timeout_releases_pending_cover_and_allows_next_open(self):
         from evdev_output import _verify_codes

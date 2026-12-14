@@ -196,13 +196,46 @@ class KeyboardActions(unittest.TestCase):
 
     def test_steam_never_returns_on_overlapping_windows_or_timeout(self):
         self.action._request(True)
-        with patch.object(chord, "_steam_keyboard", return_value="42"):
+        with patch.object(chord, "_steam_keyboard", return_value="42"), \
+                patch.object(chord.threading, "Thread") as thread, patch.object(chord.GLib, "idle_add") as idle:
             self.action.reconcile(True)
+            self.action.reconcile(True)
+            thread.assert_called_once()
+            thread.call_args.kwargs["target"]()
+            self.steam.assert_not_called()
+            self.state["visible"] = True
+            done, result = idle.call_args.args
+            done(result)
+            self.state["visible"] = False
         self.now.return_value = 15
         with self.assertLogs(chord.log, level="WARNING"):
             self.action._advance()
         self.steam.assert_called_once_with("close")
         self.action.properties.Set.assert_not_called()
+
+    def test_late_popup_search_cannot_close_a_new_owners_keyboard(self):
+        self.state["visible"] = True
+        with patch.object(chord, "_steam_keyboard", return_value="42"), \
+                patch.object(chord.threading, "Thread") as thread, patch.object(chord.GLib, "idle_add") as idle:
+            for change in ("reset", "client_ui", "hidden", "expired", "game"):
+                with self.subTest(change=change):
+                    self.now.return_value += 1
+                    self.action.client_ui = False
+                    self.action.reconcile(True)
+                    thread.call_args.kwargs["target"]()
+                    done, result = idle.call_args.args
+                    if change == "reset":
+                        self.action.reset()
+                    elif change == "client_ui":
+                        self.action.client_ui = True
+                    elif change == "hidden":
+                        self.action.reconcile(False)
+                    elif change == "expired":
+                        self.now.return_value += .6
+                    with patch.object(chord.mapping, "running_game", return_value=change == "game"):
+                        done(result)
+                    self.steam.assert_not_called()
+                    self.assertIsNone(self.action.window_probe)
 
     def test_default_x_binding(self):
         config = '''"controller_mappings" {

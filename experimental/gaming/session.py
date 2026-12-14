@@ -5,13 +5,15 @@ import logging
 import os
 from pathlib import Path
 import signal
+import struct
 import subprocess
 import sys
 import time
 
 from gi.repository import GLib, GLibUnix
 
-from controller import ChordEdge, DeckFrames, STEAM_UI, SteamLog, StockGate, deck_device, valid_report
+from controller import ChordEdge, DeckFrames, PadPressure, STEAM_UI, SteamLog, StockGate, deck_device, valid_report
+from bridge import PREVIEW_RELEASE_SECONDS
 from output import PANEL_ACTIONS, GamescopeOutput, UnmappedKey
 from overlay import available
 from typed_context import TypedContext
@@ -36,6 +38,7 @@ class Pilot:
         self.user_closed_at = self.user_closed_owner = None
         self.next_guard = self.shown_by = 0.0
         self.last_report = self.last_report_at = None
+        self.previous_load = 0
         self.displaced = None
         self.touched = self.pressed = self.typed = False
         self.words = TypedContext()
@@ -112,11 +115,20 @@ class Pilot:
         self.frames.reset()
         self.gate.arm(target, now, ready=self.ready, stock_closed=True)
 
+    def remember_report(self, packet, now):
+        previous = self.last_report
+        self.previous_load = 0
+        if (previous is not None and self.last_report_at is not None
+                and 0 <= now - self.last_report_at <= PREVIEW_RELEASE_SECONDS):
+            left, right = struct.unpack_from("<HH", previous, 56)
+            self.previous_load = int(left > PadPressure.REST) | (int(right > PadPressure.REST) << 1)
+        self.last_report, self.last_report_at = packet, now
+        return previous
+
     def report(self, packet, now):
         if not valid_report(packet):
             return
-        previous = self.last_report
-        self.last_report, self.last_report_at = packet, now
+        previous = self.remember_report(packet, now)
         if self.edge.feed(packet):
             self.chord(now)
             return
@@ -148,6 +160,7 @@ class Pilot:
 
     def device_lost(self):
         self.last_report = self.last_report_at = None
+        self.previous_load = 0
         self.edge.reset()
         self.stop(restore=not self.visible)
 
@@ -299,7 +312,7 @@ class Pilot:
             # Prime from the last physical sample so a fresh click works and a
             # trigger held across the transition cannot create a phantom key.
             if self.last_report is not None:
-                self.frames.feed(self.last_report, now)
+                self.frames.prime(self.last_report, now, self.previous_load)
             LOG.info('Decktil displayed over the original editor')
             return
         if not self.visible:

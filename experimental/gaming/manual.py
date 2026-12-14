@@ -162,7 +162,7 @@ class ManualPilot(Pilot):
         self.send({'op': 'cover', 'token': self.token, 'active': False})
         self.frames.reset()
         if self.last_report is not None:
-            self.frames.feed(self.last_report, now)
+            self.frames.prime(self.last_report, now, self.previous_load)
 
     def deliver_space(self, now):
         super().event({'op': 'text', 'token': self.token, 'text': ' '}, now)
@@ -308,6 +308,7 @@ class GamingSession:
                 return False
             self.manual.last_report = self.current.last_report
             self.manual.last_report_at = self.current.last_report_at
+            self.manual.previous_load = self.current.previous_load
             self._select(self.manual)
         return True
 
@@ -353,6 +354,7 @@ class GamingSession:
             if sample is not None:
                 self._select(self.manual)
                 self.manual.last_report, self.manual.last_report_at = sample, sampled_at
+                self.manual.previous_load = lib.previous_load
                 self.manual.chord(now)
                 if self.manual.waiting and not (sample[8] & 0x40 or sample[9] & 0x20):
                     self.manual.release_at = now

@@ -1,13 +1,21 @@
 """Local, opt-in word and phrase frequencies for the Decktil keyboard."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import os
 from pathlib import Path
 import re
 import sqlite3
+import threading
 from uuid import uuid4
 
 
 MAX_ENTRIES_PER_LANGUAGE = 12000
+STORE_TIMEOUT = .15
+INPUT_TIMEOUT = .004
+# Only contended writes need the fallback worker. Bound its in-memory backlog
+# if another application holds the store for a long time.
+_retries = ThreadPoolExecutor(max_workers=1, thread_name_prefix="decktil-learn")
+_slots = threading.BoundedSemaphore(4)
 WORD = {
     "en": re.compile(r"[a-z]+(?:['-][a-z]+)*"),
     "ru": re.compile(r"[а-яё]+(?:-[а-яё]+)*"),
@@ -19,7 +27,13 @@ def _path():
     return Path(data_home) / "decktil" / "personal.sqlite3"
 
 
-def _open(path, create=False):
+def _input_timeout():
+    # Wayland serves input and dictionary requests on the same GLib thread.
+    # Fullscreen lookups and writes already run on a dedicated worker.
+    return INPUT_TIMEOUT if threading.current_thread() is threading.main_thread() else STORE_TIMEOUT
+
+
+def _open(path, create=False, *, timeout=STORE_TIMEOUT):
     if create:
         path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
         if path.parent.is_symlink():
@@ -33,7 +47,7 @@ def _open(path, create=False):
     if path.is_symlink() or path.parent.is_symlink():
         raise OSError("Unexpected personal dictionary path")
     # mode=rw avoids accidentally recreating a missing database during a query.
-    return sqlite3.connect(path.resolve().as_uri() + "?mode=rw", uri=True, timeout=.15)
+    return sqlite3.connect(path.resolve().as_uri() + "?mode=rw", uri=True, timeout=timeout)
 
 
 def _init(db):
@@ -78,19 +92,19 @@ def _session(db):
     return row[0] if row else ""
 
 
-def session():
+def session(*, timeout=None):
     path = _path()
     if not path.is_file():
         return ""
     try:
-        with closing(_open(path)) as db:
+        with closing(_open(path, timeout=_input_timeout() if timeout is None else timeout)) as db:
             return _session(db)
     except (OSError, sqlite3.Error):
         return ""
 
 
 def enabled():
-    return bool(session())
+    return bool(session(timeout=STORE_TIMEOUT))
 
 
 def _language(locale):
@@ -117,7 +131,34 @@ def learn(generation, locale, prev2, prev1, word):
         contexts.append(("", prev1))
     if prev2:
         contexts.append((prev2, prev1))
-    with closing(_open(path)) as db, db:
+    timeout = _input_timeout()
+    try:
+        _save_word(path, generation, lang, contexts, word, timeout)
+    except sqlite3.OperationalError as error:
+        code = getattr(error, "sqlite_errorcode", 0) & 0xff
+        if timeout != INPUT_TIMEOUT or code not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            raise
+        if not _slots.acquire(blocking=False):
+            return
+        try:
+            _retries.submit(_retry_word, path, generation, lang, contexts, word)
+        except RuntimeError:  # Interpreter shutdown.
+            _slots.release()
+
+
+def _retry_word(path, generation, lang, contexts, word):
+    try:
+        _save_word(path, generation, lang, contexts, word, STORE_TIMEOUT)
+    except (OSError, sqlite3.Error):
+        pass
+    finally:
+        _slots.release()
+
+
+def _save_word(path, generation, lang, contexts, word, timeout):
+    # The original transaction rolls back before a retry. Recheck the
+    # generation under the new lock so a clear or pause always wins.
+    with closing(_open(path, timeout=timeout)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         if generation != _session(db):
             return
@@ -169,7 +210,7 @@ def suggestions(locale, prev2, prev1, prefix):
         contexts.append(("", ""))
     if not contexts:
         return []
-    with closing(_open(path)) as db:
+    with closing(_open(path, timeout=_input_timeout())) as db:
         db.execute("BEGIN")
         if not _session(db):
             return []

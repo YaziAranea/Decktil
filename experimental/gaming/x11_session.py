@@ -193,8 +193,7 @@ class Desktop(Pilot):
     def report(self, packet, now):
         if not valid_report(packet):
             return
-        self.last_report_at = now
-        self.last_report = packet
+        self.remember_report(packet, now)
         guide, x_down = bool(packet[9] & 0x20), bool(packet[8] & 0x40)
         erase = self.keys.update(guide, x_down, bool(packet[8] & 0x20),
                                  panel_visible=self.target is not None)
@@ -306,7 +305,7 @@ class Desktop(Pilot):
             acquired = now + (time.monotonic() - started)
             if (self.last_report is not None and self.last_report_at is not None
                     and 0 <= acquired - self.last_report_at <= PREVIEW_RELEASE_SECONDS):
-                self.frames.feed(self.last_report, acquired)
+                self.frames.prime(self.last_report, acquired, self.previous_load)
         self.pinned = True
         if self.sink is None:
             self.sink = self.output(self.target)
