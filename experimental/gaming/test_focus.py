@@ -1,3 +1,5 @@
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
@@ -84,6 +86,83 @@ class FocusChecks(unittest.TestCase):
             self.assertIsNone(inspector.editor())
             self.assertIsNone(inspector.inline(focus.Editor(1, 2, ":1.2", "/doc", "/entry")))
             self.assertEqual(inspector.reason, "no-idle-steam-library-window")
+
+
+# Structural fixtures only. The names and classes are deliberately unrelated
+# to any Steam build, since the bundler rewrites them independently.
+VITE_LOADER = (b'Page.lazy(()=>load(()=>import(`./chunk~123456abcd.js?contenthash=abc`)'
+               b'.then(mod=>mod.ui),__vite__mapDeps([0,1])))')
+VITE_SHELL = b"""
+box=`DemoSearch`,wrap=`DemoWrap`,keys=`DemoKeys`,buf=`DemoBuffer`,modalKeys=`DemoModal`,floating=`DemoFloat`;
+route.GamepadUI.Search.Root();store.GetSearchText();name=join(box,visible);
+className:join(name,shown),type:`search`,focusable:!0,label:`#SearchPlaceholder`;
+manager=app.VirtualKeyboardManager,stand=opts.mode==ui.StandaloneKeyboard,desk=app.IsDesktopOverlayWindow();
+api=path(route.GamepadUI.GameAPIOSK());
+navID:`virtual keyboard`,className:join(theme,!modal&&!desk?keys:modalKeys,x),
+bVRFloatingKeyboard:!1,bStandalone:stand,bModal:modal,close:manager.SetVirtualKeyboardHidden();
+return modal||stand||api||desk?panel:(0,view.jsxs)(`div`,{className:join(wrap,active)});
+navID:`vr virtual keyboard`,virtualFocus:!0,className:join(floating,x)
+function cursor(){let {cursorPos:position}=props;return(0,view.jsxs)(`div`,{className:buf,children:[]})}
+"""
+
+
+class SteamUIModules(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(focus, "ROOT", root))
+        self.ui = root / "steamui"
+        self.ui.mkdir()
+        self.loader = self.ui / "library.js"
+        self.loader.write_bytes(VITE_LOADER)
+        self.chunk = self.ui / "chunk~123456abcd.js"
+        self.chunk.write_bytes(VITE_SHELL)
+        self.expected = focus.Skin("DemoSearch", "DemoWrap", "DemoKeys", "DemoBuffer", "DemoModal", "DemoFloat")
+
+    def test_active_module_and_cache_follow_steam_updates(self):
+        self.assertEqual(focus._known_skin(), self.expected)
+        self.assertIs(focus._known_skin(), focus._known_skin())
+        (self.ui / "chunk~987654abcd.js").write_bytes(VITE_SHELL.replace(b"DemoKeys", b"NextKeys"))
+        self.assertEqual(focus._known_skin(), self.expected)
+        new = self.ui / "new"
+        new.write_bytes(VITE_LOADER.replace(b"123456abcd", b"987654abcd"))
+        new.replace(self.loader)
+        self.assertEqual(focus._known_skin().keyboard, "NextKeys")
+        new.write_bytes(b"incomplete")
+        new.replace(self.ui / "chunk~987654abcd.js")
+        self.assertIsNone(focus._known_skin())
+
+    def test_reject_unverified_branches_and_classes(self):
+        for old, new in ((b"modal||stand||api||desk", b"modal||stand||desk"),
+                         (b"!modal&&!desk", b"!modal||!desk"),
+                         (b"bStandalone:stand", b"bStandalone:other"),
+                         (b"DemoBuffer", b"DemoModal"),
+                         (b"DemoKeys", b"not a class"),
+                         (b"GetSearchText", b"Unrelated"),
+                         (b"DemoWrap", b"DemoWrap`,wrap=`Second"),
+                         (b"cursorPos", b"unknown")):
+            with self.subTest(old=old):
+                self.assertIsNone(focus._vite_skin(VITE_SHELL.replace(old, new)))
+        self.assertIsNone(focus._vite_skin(VITE_SHELL * 2))
+
+    def test_reject_missing_or_ambiguous_loader_and_symlinks(self):
+        for data in (b"", VITE_LOADER + VITE_LOADER,
+                     VITE_LOADER.replace(b"./chunk", b"../chunk"),
+                     VITE_LOADER.replace(b"123456abcd", b"0000000000")):
+            with self.subTest(loader=data):
+                self.loader.write_bytes(data)
+                self.assertIsNone(focus._known_skin())
+        self.loader.write_bytes(VITE_LOADER)
+        saved = self.ui / "other.js"
+        self.chunk.rename(saved)
+        self.chunk.symlink_to(saved)
+        self.assertIsNone(focus._known_skin())
+
+    def test_legacy_sp_js_still_uses_the_legacy_verifier(self):
+        self.loader.write_bytes(b"legacy loader")
+        (self.ui / "sp.js").write_bytes(b"legacy shell")
+        with patch.object(focus, "_skin_from_bundle", return_value=self.expected) as legacy:
+            self.assertEqual(focus._known_skin(), self.expected)
+            legacy.assert_called_once()
 
 
 if __name__ == "__main__":

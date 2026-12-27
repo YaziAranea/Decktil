@@ -130,6 +130,82 @@ class KeyboardActions(unittest.TestCase):
         self.steam.assert_called_once_with("close")
         self.assertEqual(self.action.last_desktop_osk, 10.0)
 
+    def test_desktop_osk_survives_a_single_failed_kwin_query(self):
+        log = self.root / "logs/controller_ui.txt"
+        log.parent.mkdir()
+        log.write_bytes(b"")
+        self.enterContext(patch.object(chord.mapping, "steam_pid", return_value=123))
+        self.action.poll_desktop_actions()
+        log.write_bytes(b"[01] Set OSK active 1 and appid 413080\r\n")
+        self.action._state = Mock(side_effect=[{}, self.state, {}, self.state])
+        self.action.poll_desktop_actions()
+        self.steam.assert_not_called()
+        self.now.return_value += .045
+        self.action.poll_desktop_actions()
+        self.steam.assert_called_once_with("close")
+        self.assertEqual(self.action.stage, "activate")
+        self.action._advance()
+        self.assertEqual(self.action.stage, "activate")
+        self.action._advance()
+        self.action.panel.forceActivate.assert_called_once()
+
+    def test_failed_kwin_query_does_not_replay_a_stale_or_foreign_keyboard(self):
+        log = self.root / "logs/controller_ui.txt"
+        log.parent.mkdir()
+        log.write_bytes(b"")
+        self.enterContext(patch.object(chord.mapping, "steam_pid", return_value=123))
+        self.action.poll_desktop_actions()
+        for case in ("close", "disabled", "expired", "game", "forbidden", "reset", "second_failure", "client"):
+            with self.subTest(case=case):
+                self.action.reset()
+                self.now.return_value += 1
+                with log.open("ab") as stream:
+                    stream.write(b"[01] Set OSK active 1 and appid 413080\n")
+                first = dict(self.state, mode=0) if case == "disabled" else {}
+                self.action._state = Mock(side_effect=[first, {} if case == "second_failure" else self.state,
+                                                      self.state])
+                self.action.poll_desktop_actions()
+                self.now.return_value += .6 if case == "expired" else .045
+                if case in ("close", "client"):
+                    with log.open("ab") as stream:
+                        stream.write(b"[02] Set OSK active 0 and appid 769\n" if case == "close" else
+                                     b"[02] " + chord.CLIENT_FOCUS + b"\n")
+                if case == "reset":
+                    self.action.reset()
+                with patch.object(chord.mapping, "running_game", return_value=case == "game"):
+                    self.action.poll_desktop_actions(case != "forbidden")
+                self.action.poll_desktop_actions()
+                self.assertIsNone(self.action.stage)
+                self.steam.assert_not_called()
+
+    def test_foreign_keyboard_is_left_to_the_running_game(self):
+        log = self.root / "logs/controller_ui.txt"
+        log.parent.mkdir()
+        log.write_bytes(b"")
+        self.enterContext(patch.object(chord.mapping, "steam_pid", return_value=123))
+        self.action.poll_desktop_actions()
+        for app in (123, 0x91000011, 769):
+            with log.open("ab") as stream:
+                stream.write(f"[01] Set OSK active 1 and appid {app}\n".encode())
+            self.action.poll_desktop_actions()
+            self.assertFalse(self.action.stock_open)
+            self.assertIsNone(self.action.stage)
+            self.steam.assert_not_called()
+
+    def test_visibility_retry_stops_on_second_miss_or_ownership_change(self):
+        for case in ("disabled", "game", "client", "missing"):
+            with self.subTest(case=case):
+                self.action.client_ui = False
+                self.action._request(True)
+                recovered = dict(self.state, mode=0 if case == "disabled" else 1)
+                self.action._state = Mock(side_effect=[{}, {} if case == "missing" else recovered])
+                self.assertTrue(self.action._advance())
+                self.action.client_ui = case == "client"
+                with patch.object(chord.mapping, "running_game", return_value=case == "game"):
+                    self.assertFalse(self.action._advance())
+                self.assertIsNone(self.action.stage)
+                self.action.panel.forceActivate.assert_not_called()
+
     def test_client_ui_focus_precedes_chord_and_ignores_guide_and_osk_profiles(self):
         log = self.root / "logs/controller_ui.txt"
         log.parent.mkdir()
@@ -217,10 +293,12 @@ class KeyboardActions(unittest.TestCase):
         self.state["visible"] = True
         with patch.object(chord, "_steam_keyboard", return_value="42"), \
                 patch.object(chord.threading, "Thread") as thread, patch.object(chord.GLib, "idle_add") as idle:
-            for change in ("reset", "client_ui", "hidden", "expired", "game"):
+            for change in ("reset", "client_ui", "hidden", "expired", "game", "unavailable", "disabled"):
                 with self.subTest(change=change):
                     self.now.return_value += 1
                     self.action.client_ui = False
+                    self.action.stock_open = change in ("disabled", "unavailable")
+                    self.state.update(available=change != "unavailable", mode=int(change != "disabled"))
                     self.action.reconcile(True)
                     thread.call_args.kwargs["target"]()
                     done, result = idle.call_args.args

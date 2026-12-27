@@ -161,6 +161,51 @@ class AutoKeyboardTests(unittest.TestCase):
         self.assertEqual([m['op'] for m in self.messages], ['show', 'hide'])
         self.request.assert_not_called()
 
+    def test_temporary_window_block_does_not_consume_the_same_field(self):
+        for kind in ("editor", "inline"):
+            for blocker in ("native", "foreground"):
+                with self.subTest(kind=kind, blocker=blocker):
+                    self.setUp()
+                    self.window.native = blocker == "native"
+                    if blocker == "foreground":
+                        self.window.current = 833
+                    self.field(kind)
+                    self.field(kind, at=.3)
+                    self.factory.assert_not_called()
+                    self.request.assert_not_called()
+                    self.assertFalse(self.messages)
+                    self.window.native = False
+                    self.window.current = 407
+                    self.field(kind, at=.55)
+                    self.assertTrue(self.panel.show_pending)
+                    self.factory.assert_called_once_with(407)
+                    self.request.assert_not_called()
+                    self.panel.event({'op': 'shown', 'token': self.panel.token}, .6)
+                    self.field(kind, at=.7)
+                    if kind == 'inline':
+                        self.request.assert_called_once_with('close')
+                        self.field(at=.9)
+                    else:
+                        self.request.assert_not_called()
+                    self.assertTrue(self.panel.visible and not self.panel.native_handoff)
+
+    def test_native_window_before_first_close_requires_a_new_cover(self):
+        self.field('inline')
+        self.shown()
+        self.window.native = True
+        self.field('inline', at=.3)
+        self.assertFalse(self.panel.visible)
+        self.request.assert_not_called()
+        self.window.native = False
+        self.auto.observe(407, None, .42)
+        self.assertFalse(self.panel.show_pending)
+        self.field('inline', at=.6)
+        self.assertTrue(self.panel.show_pending)
+        self.request.assert_not_called()
+        self.panel.event({'op': 'shown', 'token': self.panel.token}, .7)
+        self.field('inline', at=.8)
+        self.request.assert_called_once_with('close')
+
     def test_keep_native_on_output_failure_or_foreign_dialog(self):
         self.factory.side_effect = OSError()
         self.field('other', None)

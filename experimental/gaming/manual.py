@@ -191,7 +191,11 @@ class ManualPilot(Pilot):
         return self.focus.editor()
 
     def open_for(self, owner, now, *, covering_inline=False):
-        """Map only over the original window. Block input during an inline handoff."""
+        """Map only over the original window and block input during a handoff.
+
+        Return None when a foreground check prevents the attempt, False for
+        an output failure, or True when the panel has been requested.
+        """
         self.waiting = False
         self.target = owner
         self.native_handoff = covering_inline
@@ -199,7 +203,7 @@ class ManualPilot(Pilot):
             self.handoff_deadline = now + 2.5
         if not self.ready or self.presentation_target() != owner or self.focus.native_visible():
             self.stop()
-            return False
+            return None
         try:
             if self.layout_factory:
                 self.layout = self.layout_factory(lambda: self.focus.matches(owner))

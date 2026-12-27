@@ -40,6 +40,7 @@ KeyboardRow {
     Connections {
         target: row.controller
         function onAboutToPaste() { personal.resetSequence() }
+        function onAlternateSelected(symbol) { personal.key(symbol, "", false) }
         function onPersonalChanged() { personal.reloadSetting() }
         function onRepeatCancelled() { personal.invalidate() }
     }

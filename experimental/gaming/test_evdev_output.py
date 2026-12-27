@@ -1,6 +1,6 @@
 import contextlib
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from evdev import ecodes as E
 
@@ -56,7 +56,8 @@ class MappingTests(unittest.TestCase):
         def control(display, device, result):
             result._obj.base_mods = result._obj.mods = 4
             return 0
-        with patch.object(output, "_get_state", side_effect=control), self.assertRaises(output.UnmappedKey):
+        with patch.object(output.x, "_get_state", side_effect=control), \
+                patch.object(output.x, "_modmask", return_value=0), self.assertRaises(output.UnmappedKey):
             output._current(None)
 
 
@@ -66,10 +67,10 @@ class FocusTests(unittest.TestCase):
         def actual(display, window, revert):
             window._obj.value = self.actual
             return 1
-        self.enterContext(patch.object(output, "_focus", side_effect=actual))
-        self.enterContext(patch.object(output, "_root", return_value=2))
-        self.enterContext(patch.object(output, "_connection", return_value=None))
-        self.parent = self.enterContext(patch.object(output, "_parent",
+        self.enterContext(patch.object(output.x, "_focus", side_effect=actual))
+        self.enterContext(patch.object(output.x, "_root", return_value=2))
+        self.enterContext(patch.object(output.x, "_connection", return_value=None))
+        self.parent = self.enterContext(patch.object(output.x, "_parent",
             side_effect=lambda _, window: {23: 22, 22: 17, 17: 2}.get(window, 0)))
 
     def test_owner_and_nested_chromium_field(self):
@@ -163,6 +164,53 @@ class DeliveryTests(unittest.TestCase):
         with self.assertRaises(output.UnmappedKey):
             self.sink.text("qй", lambda: True)
         self.strokes.assert_called_once_with(None, {"q", "й"}, 0)
+        self.device.write.assert_not_called()
+
+    def test_held_symbols_use_the_installed_us_group_without_switching_kde(self):
+        self.strokes.side_effect = output.UnmappedKey
+        self.focused.return_value = 23
+
+        def symbol(display, code, state):
+            plain = "2" if code == E.KEY_2 else "3"
+            shifted = ('"' if code == E.KEY_2 else "№") if state >> 13 == 0 else (
+                "@" if code == E.KEY_2 else "#")
+            return ord(shifted if state & 1 else plain), 1
+
+        with patch.object(output.x, "_symbol", side_effect=symbol), \
+                patch.object(output.x, "_TEXT_CODES", (E.KEY_2, E.KEY_3)), \
+                patch.object(output.x, "_modmask", return_value=0), \
+                patch.object(output, "_send_xkey") as send:
+            self.assertTrue(self.sink.text("@", lambda: True))
+            self.assertTrue(self.sink.text("#", lambda: True))
+            self.assertEqual(send.call_args_list, [
+                call(None, 23, E.KEY_2 + 8, (1 << 13) | 1),
+                call(None, 23, E.KEY_3 + 8, (1 << 13) | 1)])
+        self.device.write.assert_not_called()
+
+    def test_missing_symbol_never_falls_back_to_a_digit_or_retries_a_partial_string(self):
+        self.strokes.side_effect = output.UnmappedKey
+        with patch.object(output, "_xcharacters", side_effect=output.UnmappedKey) as plan, \
+                patch.object(output, "_send_xkey") as send:
+            for value in ("@", "а", " ", "a#"):
+                with self.subTest(value=value), self.assertRaises(output.UnmappedKey):
+                    self.sink.text(value, lambda: True)
+            with self.assertRaises(output.UnmappedKey):
+                self.sink.action("enter", lambda: True)
+            plan.assert_called_once_with(None, {"@"}, 0)
+            send.assert_not_called()
+        self.device.write.assert_not_called()
+
+    def test_symbol_fallback_rechecks_the_exact_child_layout_and_foreground(self):
+        self.strokes.side_effect = output.UnmappedKey
+        with patch.object(output, "_xcharacters", return_value={"@": (11, 1)}), \
+                patch.object(output, "_send_xkey") as send:
+            self.focused.side_effect = [23, 24]
+            self.assertFalse(self.sink.text("@", lambda: True))
+            self.focused.side_effect = None
+            self.assertFalse(self.sink.text("@", Mock(side_effect=[True, False])))
+            with patch.object(output, "_current", side_effect=[0, 8192]):
+                self.assertFalse(self.sink.text("@", lambda: True))
+            send.assert_not_called()
         self.device.write.assert_not_called()
 
     def test_paste_requires_the_original_focused_window_and_releases_shift(self):

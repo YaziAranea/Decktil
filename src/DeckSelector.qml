@@ -162,14 +162,30 @@ QtObject {
         key.clicked()
     }
 
-    function chooseAlternate(key, symbol) {
-        if (key && key.enabled && key.visible && layout.visible) {
-            if (gamePanel)
-                gamePanel.key(key.key, symbol)
-            else
-                InputContext.inputEngine.virtualKeyClick(key.key, symbol,
-                    key.uppercased ? Qt.ShiftModifier : Qt.NoModifier)
+    signal alternateSelected(string symbol)
+
+    function chooseAlternate(key, symbol, side, serial) {
+        if (!key || !key.enabled || !key.visible || !layout.visible || !symbol)
+            return
+        if (gamePanel) {
+            gamePanel.key(Qt.Key_unknown, symbol)
+            return
         }
+        if (serial > 0) {
+            DBus.SessionBus.asyncCall({
+                service: "local.deck.PlasmaKeyboard", path: "/Pads",
+                iface: "local.deck.PlasmaKeyboard", member: "Alternate",
+                signature: "(iis)", arguments: [new DBus.int32(side), new DBus.int32(serial),
+                                               new DBus.string(symbol)]
+            })
+        } else {
+            // Commit the chosen glyph, never the originating A, S, 2 or 3.
+            alternateSelected(symbol)
+            InputContext.commit(symbol)
+        }
+        if (InputContext.shiftActive && !InputContext.capsLockActive &&
+                InputContext.priv.shiftHandler.toggleShiftEnabled)
+            InputContext.priv.shiftHandler.toggleShift()
     }
 
     function cancelHolds() {
@@ -191,7 +207,8 @@ QtObject {
         cancelHolds()
     }
 
-    function pressKey(key, bit, menu, position) {
+    function pressKey(key, bit, menu, position, serial) {
+        menu.inputSerial = serial
         if (isBackspace(key))
             startErase(bit, 0)
         else if (key && key.deckHasAlternates && key.effectiveAlternativeKeys.length && (held & bit))
@@ -435,13 +452,14 @@ QtObject {
                     arguments: [new DBus.int32(serial), new DBus.int32(clicked), new DBus.int32(cues)]
                 })
         }
+        const alternateSerial = (Number(pressed) & 32) ? Number(serial) : 0
         if (clicked & 1) {
             leftFeedback.pulse()
-            pressKey(leftKey, 1, leftHold, leftPosition)
+            pressKey(leftKey, 1, leftHold, leftPosition, alternateSerial)
         }
         if (clicked & 2) {
             rightFeedback.pulse()
-            pressKey(rightKey, 2, rightHold, rightPosition)
+            pressKey(rightKey, 2, rightHold, rightPosition, alternateSerial)
         }
         if ((Number(pressed) & eraseButton) && !cancelMenu)
             startErase(eraseButton, Number(serial))
@@ -541,6 +559,7 @@ QtObject {
         }
         DeckHold {
             id: leftHold
+            property int inputSerial: 0
             objectName: "deckLeftAlternates"
             layout: selector.layout
             leftHand: true
@@ -550,10 +569,11 @@ QtObject {
             panelColor: selector.layout?.deckAppearance?.popupColor ?? "#dc212837"
             textColor: selector.layout?.deckAppearance?.textColor ?? "white"
             onTapped: key => selector.activate(key)
-            onChosen: (key, symbol) => selector.chooseAlternate(key, symbol)
+            onChosen: (key, symbol) => selector.chooseAlternate(key, symbol, 1, leftHold.inputSerial)
         }
         DeckHold {
             id: rightHold
+            property int inputSerial: 0
             objectName: "deckRightAlternates"
             layout: selector.layout
             leftHand: false
@@ -563,7 +583,7 @@ QtObject {
             panelColor: selector.layout?.deckAppearance?.popupColor ?? "#dc212837"
             textColor: selector.layout?.deckAppearance?.textColor ?? "white"
             onTapped: key => selector.activate(key)
-            onChosen: (key, symbol) => selector.chooseAlternate(key, symbol)
+            onChosen: (key, symbol) => selector.chooseAlternate(key, symbol, 2, rightHold.inputSerial)
         }
     }
 

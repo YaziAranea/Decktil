@@ -180,6 +180,11 @@ class AutoKeyboard:
             return
         if self.panel.focus.target(allow_inline=True) != owner or self.panel.focus.native_visible():
             self.panel.stop()
+            # A separate Steam window can briefly hide the verified editor.
+            # If no close went out, allow a fresh observation to start over
+            # with a new cover. Never retry an actual failed dismissal here.
+            if self.close_sent_at is None:
+                self.attempted = self.bound = None
             return
         self.retried = self.close_sent_at is not None
         self.close_sent_at = now
@@ -302,7 +307,13 @@ class AutoKeyboard:
             else:
                 if panel.target is not None:
                     panel.stop()
-                if not panel.open_for(owner, now, covering_inline=True):
+                opened = panel.open_for(owner, now, covering_inline=True)
+                if opened is None:
+                    # Focus changed since the worker sampled this field.
+                    # Wait for another verified observation instead of
+                    # suppressing this editor until the user leaves it.
+                    self.attempted = None
+                if not opened:
                     return
             self.bound = field
             panel.handoff_deadline = now + 2.5
@@ -328,8 +339,9 @@ class AutoKeyboard:
             return
         if not panel.ready:
             return
-        if panel.open_for(owner, now):
+        opened = panel.open_for(owner, now)
+        if opened:
             self.bound = field
             LOG.info("Decktil opened for the focused Steam text field")
-        else:
+        elif opened is False:
             self.muted = field

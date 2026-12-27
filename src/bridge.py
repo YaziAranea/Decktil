@@ -27,6 +27,7 @@ from haptics import TrackpadFeedback
 from popup import SteamPopupGuard
 import personal
 import trackpad_settings
+import x11_symbols
 import profile as mapping
 
 INTERFACE = "local.deck.PlasmaKeyboard"
@@ -196,6 +197,7 @@ def display_force(raw, thresholds=DEFAULT_PRESSURE):
 
 class Bridge(dbus.service.Object):
     thresholds = DEFAULT_PRESSURE
+    symbol_xid = None
     report_reader = None
 
     def __init__(self, bus):
@@ -207,6 +209,7 @@ class Bridge(dbus.service.Object):
         self.field_return = BrowserFieldReturn(bus, self.reopen_browser_field)
         self.popup_guard = SteamPopupGuard(bus)
         self.focus_window = None
+        self.symbol_holds = {}
         self.codex_panel_limit = 0
         self.props = self.chord.properties
         self.fd = None
@@ -295,13 +298,9 @@ class Bridge(dbus.service.Object):
                 pass
         return []
 
-    @dbus.service.method(INTERFACE, in_signature="", out_signature="s", sender_keyword="sender",
-                         async_callbacks=("reply", "error"))
-    def PasteClipboard(self, reply, error, sender=None):
-        # Only the actual Plasma input method may receive selection contents on this bus.
-        if self.paste_pending or not self.visible or self.locked or self.in_game or not sender:
-            reply("")
-            return
+    def _input_method_sender(self, sender):
+        if not sender:
+            return False
         try:
             daemon = self.popup_guard.bus.get_object("org.freedesktop.DBus", "/org/freedesktop/DBus", introspect=False)
             pid = daemon.GetConnectionUnixProcessID(sender, dbus_interface="org.freedesktop.DBus", timeout=.4)
@@ -309,10 +308,49 @@ class Bridge(dbus.service.Object):
             kwin = daemon.GetConnectionUnixProcessID("org.kde.KWin", dbus_interface="org.freedesktop.DBus", timeout=.4)
             parent = next((row.split()[1] for row in (proc / "status").read_text().splitlines()
                            if row.startswith("PPid:")), "")
-            if parent != str(kwin) or not (proc / "exe").samefile("/usr/bin/plasma-keyboard"):
-                reply("")
-                return
+            return parent == str(kwin) and (proc / "exe").samefile("/usr/bin/plasma-keyboard")
         except (OSError, dbus.DBusException):
+            return False
+
+    def _symbol_target(self, state):
+        # KWin synthesizes physical keys for Xwayland clients without a text
+        # input protocol. Cache a verified X target only for those clients.
+        self.symbol_xid = None
+        if (self.visible and not self.locked and not self.in_game and self.focus_window
+                and not state.get("activeClientSupportsTextInput", True)):
+            self.symbol_xid = x11_symbols.active_xid(self.focus_window[1])
+
+    @dbus.service.method(INTERFACE, in_signature="iis", out_signature="", sender_keyword="sender")
+    def Alternate(self, side, serial, symbol, sender=None):
+        """Deliver one printable choice from a hold to its original Xwayland editor."""
+        if side not in (1, 2) or len(symbol) != 1 or not symbol.isprintable():
+            return
+        saved = self.symbol_holds.get(side)
+        if not saved or serial != saved[0] or not self._input_method_sender(sender):
+            return
+        _, epoch, xid, window = self.symbol_holds.pop(side)
+
+        def current():
+            return (self.visible and self.ready and not self.locked and not self.in_game
+                    and self.symbol_xid == xid and self.focus_window == window
+                    and epoch == (self.panel_epoch, self.paste_focus_epoch)
+                    and x11_symbols.active_xid(window[1]) == xid)
+
+        try:
+            if current() and not mapping.running_game():
+                x11_symbols.send_symbol(xid, str(symbol), current)
+        except (RuntimeError, OSError, ValueError):
+            # Delivery may already have started. Never replay into another field.
+            log.debug("Xwayland alternate unavailable")
+
+    @dbus.service.method(INTERFACE, in_signature="", out_signature="s", sender_keyword="sender",
+                         async_callbacks=("reply", "error"))
+    def PasteClipboard(self, reply, error, sender=None):
+        # Only the actual Plasma input method may receive selection contents on this bus.
+        if self.paste_pending or not self.visible or self.locked or self.in_game or not sender:
+            reply("")
+            return
+        if not self._input_method_sender(sender):
             reply("")
             return
         epoch = (self.panel_epoch, self.paste_focus_epoch)
@@ -343,6 +381,7 @@ class Bridge(dbus.service.Object):
         if self.focus_window != window:
             self.paste_focus_epoch += 1
             self.focus_window = window
+            self._symbol_target(self.chord._state() if self.visible else {})
             self.update_codex_panel_limit(0)
             self.preview_baseline = None
             if not self.ready and self.verified_pin is not None:
@@ -438,6 +477,7 @@ class Bridge(dbus.service.Object):
         self.last_frame = self.last_down = None
         self.preview_baseline = None
         self.recent_frames.clear()
+        self.symbol_holds = {}
         self.force_samples = [None, None]
         for timer in self.click_timers:
             GLib.source_remove(timer)
@@ -463,8 +503,9 @@ class Bridge(dbus.service.Object):
         except (OSError, RuntimeError, ValueError):
             return False
 
-    def recovery_editor(self):
-        state = self.chord._state()
+    def recovery_editor(self, state=None):
+        if state is None:
+            state = self.chord._state()
         return all(state.get(k) for k in ("visible", "active", "available", "mode",
                                            "activeClientSupportsTextInput"))
 
@@ -492,8 +533,10 @@ class Bridge(dbus.service.Object):
 
     def editor_changed(self):
         self.paste_focus_epoch += 1
+        state = self.chord._state() if self.visible else {}
+        self._symbol_target(state)
         self.preview_baseline = None
-        if self.visible and not self.recovery_editor():
+        if self.visible and not self.recovery_editor(state):
             self.PersonalChanged()
             self.cancel_erase()
             if not self.ready and self.verified_pin:
@@ -673,7 +716,16 @@ class Bridge(dbus.service.Object):
                     for side in (0, 1):
                         if press & (1 << side) and (clicks & (1 << side) or raw_force[side] >= self.thresholds.press):
                             self.force_samples[side] = info
-                    self.Frame(*frame[:5], press | (preload << 2), *frame[5:], serial)
+                    mask = press | (preload << 2)
+                    if press & 3 and self.symbol_xid and self.ready:
+                        # Bit 5 tells this specific hold to use the guarded
+                        # Xwayland route. Ordinary taps still use Plasma.
+                        mask |= 32
+                        for bit in (1, 2):
+                            if press & bit:
+                                self.symbol_holds[bit] = (serial, (self.panel_epoch, self.paste_focus_epoch),
+                                                          self.symbol_xid, self.focus_window)
+                    self.Frame(*frame[:5], mask, *frame[5:], serial)
                     self.last_send, self.last_frame = now, frame
         except OSError:
             self.close_device()
@@ -701,6 +753,8 @@ class Bridge(dbus.service.Object):
         except dbus.DBusException:
             state = {}
             self.visible = False
+        if self.visible != was_visible:
+            self._symbol_target(state)
         if self.visible and not was_visible:
             self.thresholds = configured_pressure()
             self.preview_baseline = None

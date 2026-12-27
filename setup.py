@@ -35,7 +35,7 @@ UNIT = CONFIG/"systemd/user"/UNIT_NAME
 ROOT = Path.home()/".steam/steam"
 TEMPLATE = ROOT/"controller_base/templates/deck_plasma_keyboard.vdf"
 ABSENT = "__deck_plasma_unset__"
-RUNTIME_FILES = ("trackpad_settings.py", "bridge.py", "clipboard_text.py", "chord.py", "profile.py", "keyboard.py", "haptics.py", "personal.py",
+RUNTIME_FILES = ("x11_symbols.py", "trackpad_settings.py", "bridge.py", "clipboard_text.py", "chord.py", "profile.py", "keyboard.py", "haptics.py", "personal.py",
                  "popup.py", "suppress-steam-osk.js", "field_return.py", "browser-field-return.js", "DeckSelector.qml", "DeckWordRow.qml", "DeckGameWordRow.qml",
                  "appearance.py", "DeckAppearance.qml", "DeckPalette.qml", "DeckAlternates.js", "DeckHold.qml", "DeckKeyHint.qml",
                  "DeckPrediction.js", "DeckGrammar.js", "DeckSuggestions.qml", "DeckWorker.js", "DeckLearning.js", "DeckPersonal.qml", "DeckNumberRow.qml", "DeckPasteKey.qml",
@@ -684,6 +684,7 @@ def runtime_changes(state):
 # The second bridge hash and the two field-return hashes identify the tested
 # pre-release build that preceded the final KWin script lifecycle fix.
 MANUAL_BASELINES = {
+    "x11_symbols.py": {None},
     "trackpad_settings.py": {None,
                              "ea99019353d2a7b6d765ce1a8ad4c5c2301e127fd6db96591b254bba544b36b4"},
     "DeckSuggestions.qml": {None},
@@ -717,9 +718,11 @@ MANUAL_BASELINES = {
                   "3361f29e8a5c10394c64959717f6738ca3c41eb83248f9261dc0f0c0e76ba340",
                   "d474e77712693c000117329cdc13a825a53b85d8d33adc22bfe69001a810d50b",
                   "1c616ba2583bb84ac2b7b43a5197d84c6ad0e63ff784854140d4ad8995820a3e",
-                  "e7bbda3f4c795cb62f569b165026d042d2c008ffff93049c55aa0f37120c0326"},
+                  "e7bbda3f4c795cb62f569b165026d042d2c008ffff93049c55aa0f37120c0326",
+                  "a04d282acafb61af800671b7beb6de86fb502eed6b1480bc8436c96698961595"},
     "chord.py": {"15faef7fe5a065b4258474d7ffd13dc65985f622533bff9e50a1f8268c4f9e71",
-                 "9b669812600daf5f6dc857a9d79a7ca1d00359fd8774a01ffce8a6dcfb5f7082"},
+                 "9b669812600daf5f6dc857a9d79a7ca1d00359fd8774a01ffce8a6dcfb5f7082",
+                 "3d062d4b6654834221588353e175fa67b3293b721e8f51b782899ae562702192"},
     "field_return.py": {"b67f64ed57287e1ef39edc9c1b1c684917e89a31869b95ca0b308d14c49ca085",
                         "e78858ba9c481c4f5df3bf458bd925e6b6406c265f758dd55fec5bf06f7610ec",
                         None, "0728de06b9c7d127ae395c4d8e51220965394ee8c466c97cf7a15822a39b4481",
@@ -730,7 +733,8 @@ MANUAL_BASELINES = {
                          "b346b30d5b11a91aac0284b6d52c3eea1ce90ab3caba1ac51d382f19e7f8e241",
                          "a486bb233c4a0b090829c5d9088299a27077fd85787f00635c9cf513896b3e37",
                          "52834dd6b3eb198c67d7498168e8ca4cd627dd5935949ec9be0a9a8823792b27",
-                         "b91588a57bd944eba1e73d5dc29663419a65d885430017a6ec2c4b06b62c9221"},
+                         "b91588a57bd944eba1e73d5dc29663419a65d885430017a6ec2c4b06b62c9221",
+                         "4d2ebcc7748007733c54bc4589fa3293fa1d8a9442c15d5540857bb92c01a9c4"},
     "suppress-steam-osk.js": {"a014b5088486c6df9719f3c57d910ec55f28e7bad6afd3ce686852668fb89c03",
                               "3c89b9d680714acdba78c18262b20fbfcf78a83de2fb5a9eba72aacf4ad819b2"},
     "browser-field-return.js": {None, "356ada906b29bdf16ab48322eec199815785c85841fb923bd01b965b6f004140"},
@@ -748,7 +752,8 @@ MANUAL_BASELINES = {
                         "0616ee5748b43a52ce69168ce97add0549d2741795c8dcb76ea7769cdb8b8b19",
                         "9e563f18f543511c7fa27a2b58adc853b0d95c6b4a6982bea074d7265feb6500",
                         "61a573d422dff032fe33faa954f3af2d00fa40be7b56c4cb4deb897d008fd076",
-                        "526f582463564181a9f4eb979d4d80d6fd07504b0497db8bdcdbe9c2e06788c8"},
+                        "526f582463564181a9f4eb979d4d80d6fd07504b0497db8bdcdbe9c2e06788c8",
+                        "355accf4b9bb1b6a22e13f3c7e8bf8a9325808e18924d859efa4ea61c98fc259"},
     "DeckPrediction.js": {"2feae45804194b627a509f5e70c4632751b02ebda6992b11a5d8ed5e477d014e",
                           "dc79570e198aab73dbc56549e7d8cb8bf1287cef4dfaa419d2eae7751e8516e7",
                           "53c5d3dba00cb4413a77d21042594454aadb2222662b2e636c1f2f3e9902532b"},

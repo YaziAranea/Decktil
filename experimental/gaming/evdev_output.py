@@ -1,11 +1,9 @@
 """Type into the guarded Steam window through KWin's seat and its current XKB layout."""
-from contextlib import contextmanager
-import ctypes as C
 import fcntl
 import os
 from pathlib import Path
 import re
-import struct
+import sys
 import subprocess
 import time
 
@@ -13,6 +11,12 @@ import dbus
 from evdev import UInput, UInputError, ecodes as E
 
 from output import UnmappedKey
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+import x11_symbols as x
+from x11_symbols import (_KEY_EVENT, _connection, _display, _focused, _free, _keycode,
+                         _modmask, _request_check, _root, _send_event, _send_xkey,
+                         _symbol, _unicode)
 
 
 # Match physical XKB names to the keys Decktil can send. Xwayland normally
@@ -31,100 +35,18 @@ _NAMES[E.KEY_INSERT] = "INS"
 _NAMES.update({code: name for code, name, _ in _ACTIONS.values()})
 
 
-def _bind(lib, name, result, *parameters):
-    function = getattr(lib, name)
-    function.restype = result
-    function.argtypes = parameters
-    return function
-
-
-class _State(C.Structure):
-    _fields_ = [("group", C.c_ubyte), ("locked_group", C.c_ubyte),
-                ("base_group", C.c_ushort), ("latched_group", C.c_ushort),
-                *[(name, C.c_ubyte) for name in ("mods", "base_mods", "latched_mods",
-                  "locked_mods", "compat_state", "grab_mods", "compat_grab_mods",
-                  "lookup_mods", "compat_lookup_mods")], ("ptr_buttons", C.c_ushort)]
-
-
-_x = C.CDLL("libX11.so.6")
-_p = C.c_void_p
-_open = _bind(_x, "XOpenDisplay", _p, C.c_char_p)
-_close = _bind(_x, "XCloseDisplay", C.c_int, _p)
-_get_state = _bind(_x, "XkbGetState", C.c_int, _p, C.c_uint, C.POINTER(_State))
-_focus = _bind(_x, "XGetInputFocus", C.c_int, _p, C.POINTER(C.c_ulong), C.POINTER(C.c_int))
-_root = _bind(_x, "XDefaultRootWindow", C.c_ulong, _p)
-_connection = _bind(C.CDLL("libX11-xcb.so.1"), "XGetXCBConnection", _p, _p)
-_xcb = C.CDLL("libxcb.so.1")
-_tree = _bind(_xcb, "xcb_query_tree", C.c_uint32, _p, C.c_uint32)
-_tree_reply = _bind(_xcb, "xcb_query_tree_reply", _p, _p, C.c_uint32, _p)
-_send_event = _bind(_xcb, "xcb_send_event_checked", C.c_uint32, _p, C.c_uint8, C.c_uint32, C.c_uint32, C.c_char_p)
-_request_check = _bind(_xcb, "xcb_request_check", _p, _p, C.c_uint32)
-_keycode = _bind(_x, "XKeysymToKeycode", C.c_ubyte, _p, C.c_ulong)
-_KEY_EVENT = struct.Struct("=BBHIIIIhhhhHBB")  # xcb_key_press_event_t / xcb_key_release_event_t
-_free = _bind(C.CDLL(None), "free", None, _p)
-_lookup = _bind(_x, "XkbLookupKeySym", C.c_int, _p, C.c_ubyte, C.c_uint,
-                C.POINTER(C.c_uint), C.POINTER(C.c_ulong))
-_modmask = _bind(_x, "XkbKeysymToModifiers", C.c_uint, _p, C.c_ulong)
-_unicode = _bind(C.CDLL("libxkbcommon.so.0"), "xkb_keysym_to_utf32", C.c_uint32, C.c_uint32)
-
-
-@contextmanager
-def _display(name):
-    display = _open(os.fsencode(name))
-    if not display:
-        raise OSError("Cannot open the Xwayland display")
-    try:
-        yield display
-    finally:
-        _close(display)
-
-
-def _parent(connection, window):
-    # A focused child can disappear during a redraw. XCB returns a null reply
-    # for BadWindow without running Xlib's default process-wide error handler.
-    reply = _tree_reply(connection, _tree(connection, window), None)
-    if not reply:
-        return 0
-    try:
-        return C.c_uint32.from_address(reply + 12).value  # xcb_query_tree_reply_t.parent
-    finally:
-        _free(reply)
-
-
-def _focused(display, xid):
-    """Return the raw focused X window when it belongs to xid."""
-    actual, revert = C.c_ulong(), C.c_int()
-    if not _focus(display, C.byref(actual), C.byref(revert)):
-        return False
-    # Steam can give the search field's CEF child the raw X11 input focus.
-    # Walk only from that child toward its root, never across to another client.
-    window, root = actual.value, _root(display)
-    connection = _connection(display)
-    for _ in range(32):
-        if window in (0, 1, root):
-            return False
-        if window == xid:
-            return actual.value
-        window = _parent(connection, window)
-    return False
-
-
 def _current(display):
-    state = _State()
-    if _get_state(display, 0x0100, C.byref(state)):  # XkbUseCoreKbd
-        raise OSError("Cannot read the effective keyboard state")
-    locks = (2 & _modmask(display, 0xffe5)) | (16 & _modmask(display, 0xff7f))  # Caps/Num Lock
-    if (state.base_mods or state.latched_mods or state.latched_group
-            or state.mods & ~locks or state.group > 3):
-        raise UnmappedKey("Release keyboard modifiers before typing")
-    return (state.group << 13) | state.mods
+    try:
+        return x._current(display)
+    except x.UnmappedKey as error:
+        raise UnmappedKey(str(error)) from error
 
 
-def _symbol(display, code, state):
-    consumed, symbol = C.c_uint(), C.c_ulong()
-    if not _lookup(display, code + 8, state, C.byref(consumed), C.byref(symbol)):
-        return 0, 0
-    return symbol.value, consumed.value
+def _xcharacters(display, requested, base):
+    try:
+        return x._xcharacters(display, requested, base)
+    except x.UnmappedKey as error:
+        raise UnmappedKey(str(error)) from error
 
 
 def paste_to_xwindow(owner, guard):
@@ -259,7 +181,24 @@ class EvdevOutput:
             return False
         with _display(self.display) as display:
             base = _current(display)
-            strokes = _strokes(display, set(keys), base)
+            try:
+                strokes = _strokes(display, set(keys), base)
+            except UnmappedKey:
+                # The Russian group has no @ or #. A held alternative may
+                # exist in another installed XKB group. Select that group
+                # on the two X events only, never on the user's whole seat.
+                # No uinput events have been written at this point.
+                if not isinstance(keys, str) or len(keys) != 1 or keys.isalnum() or keys.isspace():
+                    raise
+                child = _focused(display, self.xid)
+                if not child:
+                    return False
+                code, state = _xcharacters(display, {keys}, base)[keys]
+                if (self.device is None or not guard() or _focused(display, self.xid) != child
+                        or _current(display) != base):
+                    return False
+                _send_xkey(display, child, code, state)
+                return True
             for key in keys:
                 if not guard() or not _focused(display, self.xid):
                     return False

@@ -32,6 +32,8 @@ class DesktopOskHandoff(unittest.TestCase):
         self.clock = self.enterContext(patch("time.monotonic", return_value=10.45))
         a = self.adapter = object.__new__(bridge.Bridge)
         a.paste_focus_epoch = 0
+        a.focus_window = None
+        a.symbol_holds = {}
         a.codex_panel_limit = 0
         a.CodexPanelLimitChanged = Mock()
         a.profile_open_after = 0.0
@@ -192,6 +194,58 @@ class DesktopOskHandoff(unittest.TestCase):
         self.assertIsNone(a.report_reader)
         self.assertIsNone(a.fd)
         a.sync_profile.assert_called_once_with()
+
+    def test_xwayland_hold_only_goes_to_the_original_editor_once(self):
+        a = self.adapter
+        a.panel_epoch, a.symbol_xid, a.symbol_holds = 2, 91, {}
+        a.focus_window = ("original", 123, False)
+        report = self.physical_reports()
+        report()
+        with patch.object(a, "_input_method_sender", side_effect=lambda name: name == "panel"), \
+                patch.object(bridge.x11_symbols, "active_xid", return_value=91) as owner, \
+                patch.object(bridge.x11_symbols, "send_symbol", return_value=True) as send:
+            report(pad=True)
+            frame = a.Frame.call_args.args
+            self.assertEqual(frame[5] & 33, 33)
+            report()
+            serial = frame[9]
+            for side, tag, text, sender in [(1, serial, "@", "other"), (2, serial, "@", "panel"),
+                                            (1, serial + 1, "@", "panel"), (1, serial, "@#", "panel")]:
+                a.Alternate(side, tag, text, sender=sender)
+            send.assert_not_called()
+            a.Alternate(1, serial, "@", sender="panel")
+            a.Alternate(1, serial, "@", sender="panel")
+            send.assert_called_once()
+            self.assertEqual(send.call_args.args[:2], (91, "@"))
+            self.assertTrue(send.call_args.args[2]())
+            owner.return_value = 92
+            self.assertFalse(send.call_args.args[2]())
+            send.reset_mock()
+            for key, value in (("locked", True), ("visible", False), ("ready", False),
+                               ("panel_epoch", 3), ("paste_focus_epoch", 5),
+                               ("in_game", True), ("focus_window", ("new", 123, False))):
+                owner.return_value = 91
+                report(pad=True)
+                tag = a.Frame.call_args.args[9]
+                report()
+                with patch.object(a, key, value):
+                    a.Alternate(1, tag, "#", sender="panel")
+                a.Alternate(1, tag, "#", sender="panel")
+                send.assert_not_called()
+
+    def test_native_text_input_and_unidentified_targets_are_not_x11(self):
+        a = self.adapter
+        a.focus_window = ("original", 123, False)
+        with patch.object(bridge.x11_symbols, "active_xid", return_value=91) as owner:
+            for state in ({"activeClientSupportsTextInput": True}, {}):
+                a._symbol_target(state)
+                self.assertIsNone(a.symbol_xid)
+            owner.assert_not_called()
+            a._symbol_target({"activeClientSupportsTextInput": False})
+            self.assertEqual(a.symbol_xid, 91)
+            a.focus_window = None
+            a._symbol_target({"activeClientSupportsTextInput": False})
+            self.assertIsNone(a.symbol_xid)
 
     def test_early_switch_never_overrides_a_firm_setting(self):
         a = self.adapter

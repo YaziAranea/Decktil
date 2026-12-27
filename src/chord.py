@@ -129,6 +129,8 @@ class SteamChord:
         self.edit_echo = False
         self.want_open = False
         self.panel_seen = False
+        self.retry_osk_until = 0.0
+        self.missed_state = False
         self.deadline = 0
         self.next_activate = 0.0
         self.echo_until = 0.0
@@ -154,6 +156,8 @@ class SteamChord:
 
     def reset(self):
         self.window_probe = None
+        self.retry_osk_until = 0.0
+        self.missed_state = False
         if self.timer:
             GLib.source_remove(self.timer)
             self.timer = 0
@@ -238,7 +242,9 @@ class SteamChord:
             if (found and self.enabled and not self.client_ui and self.log_identity == owner
                     and time.monotonic() - now < .4):
                 try:
-                    if not mapping.running_game() and (self.stock_open or self._state().get("visible")):
+                    state = self._state()
+                    if (state.get("mode") and state.get("available") and not mapping.running_game()
+                            and (self.stock_open or state.get("visible"))):
                         self._close_stock(time.monotonic())
                 except OSError:
                     pass
@@ -277,9 +283,11 @@ class SteamChord:
                 self.log_offset = stat.st_size
                 self.log_fragment = b""
                 self.stock_open = False
+                self.retry_osk_until = 0.0
                 self.client_ui = bool(pid) and _initial_client_focus()
                 return GLib.SOURCE_CONTINUE
-            if self.log_offset == stat.st_size:
+            retry, self.retry_osk_until = self.retry_osk_until, 0.0
+            if self.log_offset == stat.st_size and not retry:
                 return GLib.SOURCE_CONTINUE
             with path.open("rb") as stream:
                 stream.seek(self.log_offset)
@@ -305,15 +313,22 @@ class SteamChord:
                 # A close later in the same batch must not erase the request.
                 opening |= current and not self.stock_open and not self.client_ui
                 self.stock_open = current
-            if opening and allowed and not self.client_ui and not mapping.running_game():
-                self._desktop_opened()
+            # A transient D-Bus failure can consume the only desktop OSK
+            # notification. Retry once on the next poll, after checking for
+            # intervening closes, game launches, lock and ownership changes.
+            retry_open = bool(retry and self.stock_open and time.monotonic() < retry)
+            if (opening or retry_open) and allowed and not self.client_ui and not mapping.running_game():
+                self._desktop_opened(retry=not opening)
         except (OSError, ValueError) as error:
             log.debug("Steam keyboard event unavailable: %s", error)
         return GLib.SOURCE_CONTINUE
 
-    def _desktop_opened(self):
+    def _desktop_opened(self, *, retry=False):
         now = time.monotonic()
         state = self._state()
+        if not state and self.stock_open and not retry:
+            self.retry_osk_until = time.monotonic() + .20
+            return
         if not (state.get("available") and state.get("mode")):
             return
         self.last_desktop_osk = now
@@ -418,6 +433,7 @@ class SteamChord:
             return
         self.want_open = show
         self.stage = "activate" if show else "dismiss"
+        self.missed_state = False
         # KWin can accept the first activation while Qt is still loading
         # language data. Keep the temporary visibility policy until it shows.
         self.deadline = time.monotonic() + (5.0 if show and not self.panel_seen else 1.8)
@@ -437,6 +453,18 @@ class SteamChord:
         if now >= self.deadline:
             log.warning("Plasma keyboard did not reach requested visibility: %s", self.want_open)
             return self._finish()
+        if not state and not self.missed_state:
+            # A failed query is not a positive report that KWin disabled
+            # the keyboard. One more timer tick can complete this request.
+            self.missed_state = True
+            return GLib.SOURCE_CONTINUE
+        if self.missed_state:
+            self.missed_state = False
+            try:
+                if self.client_ui or mapping.running_game():
+                    return self._finish()
+            except OSError:
+                return self._finish()
         if not (state.get("available") and state.get("mode")):
             return self._finish()
         if bool(state.get("visible")) == self.want_open:

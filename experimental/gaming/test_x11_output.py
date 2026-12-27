@@ -30,6 +30,61 @@ class DesktopSessionTests(unittest.TestCase):
                 output.X11Output(invalid)
 
 
+class WaylandXClientTests(unittest.TestCase):
+    def setUp(self):
+        self.x = output.x
+        self.enterContext(patch.dict(os.environ, DISPLAY=":fixture"))
+        self.display = self.enterContext(patch.object(
+            self.x, "_display", return_value=contextlib.nullcontext(None)))
+        self.owner = self.enterContext(patch.object(self.x, "_owner", return_value=17))
+        self.read_id = self.enterContext(patch.object(self.x, "_read_id", return_value=100))
+        self.focus = self.enterContext(patch.object(self.x, "_focused", return_value=23))
+        self.current = self.enterContext(patch.object(self.x, "_current", return_value=0))
+        self.plan = self.enterContext(patch.object(self.x, "_xcharacters", return_value={"@": (11, 8193)}))
+        self.send = self.enterContext(patch.object(self.x, "_send_xkey"))
+
+    def test_exact_ewmh_process_and_child_focus(self):
+        self.assertEqual(self.x.active_xid(100), 17)
+        self.read_id.assert_called_once_with(None, 17, b"_NET_WM_PID", 6)
+        self.assertIsNone(self.x.active_xid(101))
+        self.focus.return_value = False
+        self.assertIsNone(self.x.active_xid(100))
+        self.owner.return_value = None
+        self.assertIsNone(self.x.active_xid(100))
+        self.display.side_effect = OSError()
+        self.assertIsNone(self.x.active_xid(100))
+        self.assertFalse(self.x.send_symbol(17, "@", lambda: True))
+        self.send.assert_not_called()
+
+    def test_symbol_rechecks_foreground_and_delivers_to_exact_child(self):
+        guard = Mock(return_value=True)
+        self.assertTrue(self.x.send_symbol(17, "@", guard))
+        self.assertEqual(guard.call_count, 2)
+        self.assertEqual(self.focus.call_args_list, [call(None, 17), call(None, 17)])
+        self.send.assert_called_once_with(None, 23, 11, 8193)
+
+    def test_unavailable_symbol_or_changed_target_sends_nothing(self):
+        for symbol in ("\n", "", "@#", None):
+            self.assertFalse(self.x.send_symbol(17, symbol, lambda: True))
+        self.display.assert_not_called()
+        self.assertFalse(self.x.send_symbol(17, "@", Mock(side_effect=[True, False])))
+        self.focus.side_effect = [23, 27]
+        self.assertFalse(self.x.send_symbol(17, "@", lambda: True))
+        self.focus.side_effect = None
+        self.current.side_effect = [0, 8192]
+        self.assertFalse(self.x.send_symbol(17, "@", lambda: True))
+        self.current.side_effect = None
+        self.plan.side_effect = self.x.UnmappedKey
+        self.assertFalse(self.x.send_symbol(17, "@", lambda: True))
+        self.send.assert_not_called()
+
+    def test_uncertain_partial_delivery_is_not_a_retryable_miss(self):
+        self.send.side_effect = RuntimeError("recipient disappeared")
+        with self.assertRaisesRegex(RuntimeError, "recipient disappeared"):
+            self.x.send_symbol(17, "@", lambda: True)
+        self.send.assert_called_once()
+
+
 class DeliveryTests(unittest.TestCase):
     def setUp(self):
         self.sink = output.X11Output(17)

@@ -30,6 +30,20 @@ Item {
     TestCase {
         name: "EraseWithoutNavigation"
         when: windowShown
+        function test_alternate_commits_only_the_chosen_symbol() {
+            editor.text = "abc"
+            editor.forceActiveFocus()
+            Qt.inputMethod.show()
+            tryCompare(InputContext, "inputItem", editor)
+            editor.select(1, 2)
+            layout.delivered = []
+            for (const [key, text] of [[Qt.Key_A, "@"], [Qt.Key_S, "#"], [Qt.Key_2, "@"],
+                                       [Qt.Key_3, "#"], [Qt.Key_E, "ё"]]) {
+                selector.chooseAlternate({key: key, visible: true, enabled: true}, text, 1, 0)
+            }
+            tryCompare(editor, "text", "a@#@#ёc")
+            compare(layout.delivered, [])
+        }
         function test_x_sends_only_backspace_data() {
             return [{tag: "empty", value: ""}, {tag: "last character", value: "x"}]
         }

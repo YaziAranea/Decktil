@@ -99,17 +99,113 @@ def _skin_from_bundle(bundle):
     return None
 
 
+def _vite_skin(bundle):
+    """Recognize the SteamUI module by behavior, independent of minified names."""
+    def section(anchor, before, after):
+        start = bundle.find(anchor)
+        if start < 0 or bundle.find(anchor, start + len(anchor)) >= 0:
+            raise ValueError("Missing or ambiguous SteamUI anchor")
+        return bundle[max(0, start-before):start+after]
+
+    def one(pattern, source):
+        values = re.findall(pattern, source)
+        if len(values) != 1:
+            raise ValueError("Missing or ambiguous SteamUI binding")
+        return values[0]
+
+    def css(source, symbol):
+        return one(rb'(?<![\w$])' + re.escape(symbol) + rb'=`([A-Za-z0-9_-]{4,100})`', source).decode("ascii")
+
+    try:
+        keys_anchor = b'navID:`virtual keyboard`'
+        full = section(keys_anchor, 65536, 1000)
+        start = full.index(keys_anchor)
+        styles = full[:start]
+        keys = full[max(0, start-1200):]
+        # The shell returns a bare keyboard for modal, standalone, Game API
+        # and desktop overlays. Only its other branch wraps an inline OSK.
+        standalone, desktop = one(
+            rb'([\w$]+)=[\w$]+\.mode==[\w$]+\.StandaloneKeyboard,([\w$]+)=[\w$]+\.IsDesktopOverlayWindow\(\)', keys)
+        api = one(rb'([\w$]+)=[\w$]+\([\w$]+\.GamepadUI\.GameAPIOSK\(\)\)', keys)
+        standalone_prop, modal = one(rb'bVRFloatingKeyboard:!1,bStandalone:([\w$]+),bModal:([\w$]+)', keys)
+        use = one(rb'className:[\w$]+\([\w$]+,!([\w$]+)&&!([\w$]+)\?([\w$]+):([\w$]+),', keys)
+        guard = b'||'.join((modal, standalone, api, desktop))
+        wrapper = one(rb'return ' + re.escape(guard) + rb'\?[\w$]+:\(0,[\w$]+\.jsxs\)\(`div`,\{className:[\w$]+\(([\w$]+),', keys)
+        if (standalone != standalone_prop or use[:2] != (modal, desktop)
+                or b'.VirtualKeyboardManager,' not in keys or b'.SetVirtualKeyboardHidden()' not in keys):
+            return None
+
+        # Resolve the floating container and the buffer with the cursor,
+        # both of which veto automatic replacement even on the search page.
+        floating = section(b'navID:`vr virtual keyboard`', 0, 2200)
+        detached = one(rb'virtualFocus:!0,className:[\w$]+\(([\w$]+),', floating)
+        buffer = one(rb'cursorPos:[\w$]+\}=[^;]{1,300};return\(0,[\w$]+\.jsxs\)\(`div`,\{className:([\w$]+),', floating)
+
+        # Require the universal header search, not another search control.
+        fields = section(b'#SearchPlaceholder', 16384, 0)
+        header = fields[-1050:]
+        if b'.GamepadUI.Search.Root()' not in header or b'.GetSearchText()' not in header:
+            return None
+        ref = one(rb'className:[\w$]+\(([\w$]+),[^)]{1,90}\),type:`search`,focusable:!0', header)
+        search = one(rb'(?<![\w$])' + re.escape(ref) + rb'=[\w$]+\(([\w$]+),[\w$]+\)', header)
+        symbols = (wrapper, use[2], buffer, use[3], detached)
+        classes = [css(fields, search)] + [css(styles, name) for name in symbols]
+        if len(set(classes)) != len(classes):
+            return None
+    except ValueError:
+        return None
+
+    # Search result recovery is optional. A change here must not disable
+    # ordinary, verified editing or select a different link.
+    try:
+        results = section(b'`show-expanded`,`BasicSearch`', 16384, 3600)
+        grid = one(rb'\?\(0,[\w$]+\.jsx\)\([\w$]+,\{\}\):\(0,[\w$]+\.jsx\)\(`div`,\{className:([\w$]+),', results)
+        image = one(rb'className:([\w$]+),role:`link`,"aria-labelledby":', results)
+        if b'#SearchResultType_OwnApp' in results and b'role:`grid`' in results:
+            return Skin(*classes, css(results, image), css(results, grid))
+    except ValueError:
+        pass
+    return Skin(*classes)
+
+
+def _identity(path):
+    info = path.stat()
+    return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size
+
+
 @lru_cache(maxsize=1)
-def _skin_at(identity):
-    with (ROOT / "steamui/sp.js").open("rb") as stream:
+def _vite_entry(path, identity):
+    # Use only a local module named by the current loader. Never glob the
+    # directory: Steam can leave similarly named chunks from previous builds.
+    if identity[-1] > 8 * 1024 * 1024 or path.is_symlink():
+        raise ValueError("Unexpected SteamUI loader size")
+    data = path.read_bytes()
+    if b'__vite__mapDeps' not in data:
+        return None
+    entries = re.findall(
+        rb'\.lazy\(\(\)=>[\w$]+\(\(\)=>import\(`\./(chunk~[a-f0-9]{10}\.js)\?contenthash=[\w-]+`\)'
+        rb'\.then\([^)]{1,100}\),__vite__mapDeps\(\[0,', data)
+    if len(entries) != 1:
+        raise ValueError("No unique SteamUI shell module")
+    return path.parent / entries[0].decode("ascii")
+
+
+@lru_cache(maxsize=1)
+def _skin_at(path, identity):
+    if identity[-1] > 64 * 1024 * 1024 or path.is_symlink():
+        return None
+    with path.open("rb") as stream:
         with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as bundle:
-            return _skin_from_bundle(bundle)
+            return _skin_from_bundle(bundle) if path.name == "sp.js" else _vite_skin(bundle)
 
 
 def _known_skin():
     try:
-        info = (ROOT / "steamui/sp.js").stat()
-        return _skin_at((info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size))
+        folder = ROOT / "steamui"
+        loader = folder / "library.js"
+        entry = _vite_entry(loader, _identity(loader)) if loader.is_file() else None
+        path = entry or folder / "sp.js"
+        return _skin_at(path, _identity(path))
     except (OSError, ValueError):
         return None
 
