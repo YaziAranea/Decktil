@@ -49,11 +49,11 @@ def _xcharacters(display, requested, base):
         raise UnmappedKey(str(error)) from error
 
 
-def paste_to_xwindow(owner, guard):
+def paste_to_xwindow(owner, guard, *, display_name=None):
     """Send Shift+Insert to the focused Xwayland child without changing seat state."""
     if not guard():
         return False
-    with _display(os.environ["DISPLAY"]) as display:
+    with _display(display_name or os.environ["DISPLAY"]) as display:
         base = _current(display)
         code = _keycode(display, 0xff63)  # XK_Insert
         if not code or _symbol(display, code - 8, base | 1)[0] != 0xff63:

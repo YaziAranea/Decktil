@@ -51,6 +51,9 @@ class MenuInstallTests(unittest.TestCase):
         self.assertTrue((snapshot / "experimental/gaming/panel.qml").is_file())
         self.assertTrue((snapshot / "src/DeckGameWordRow.qml").is_file())
         self.assertTrue((snapshot / "src/trackpad_settings.py").is_file())
+        self.assertTrue((snapshot / "src/native_symbols.py").is_file())
+        for name in ("game_focus.py", "game_profile.py", "game_overlay.py"):
+            self.assertEqual((snapshot / "experimental/gaming" / name).read_bytes(), (gaming / name).read_bytes())
         self.assertFalse((snapshot / "experimental/gaming/x11_session.py").exists())
         self.assertTrue(second.with_name("x11_setup.py").is_file())
         x11 = self.data / "x11 snapshot"

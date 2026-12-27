@@ -172,12 +172,29 @@ QtObject {
             return
         }
         if (serial > 0) {
+            const item = InputContext.inputItem
+            const page = layout
+            const generation = alternateGeneration
+            const requested = Date.now()
             DBus.SessionBus.asyncCall({
                 service: "local.deck.PlasmaKeyboard", path: "/Pads",
                 iface: "local.deck.PlasmaKeyboard", member: "Alternate",
                 signature: "(iis)", arguments: [new DBus.int32(side), new DBus.int32(serial),
                                                new DBus.string(symbol)]
-            })
+            }, reply => {
+                const action = Number(reply.value.value ?? reply.value)
+                if (action !== 1 && action !== 2)
+                    return
+                if (page && page.visible && generation === alternateGeneration &&
+                        item === InputContext.inputItem && Date.now() - requested < 120)
+                    InputContext.commit(symbol)
+                if (action === 2)
+                    DBus.SessionBus.asyncCall({
+                        service: "local.deck.PlasmaKeyboard", path: "/Pads",
+                        iface: "local.deck.PlasmaKeyboard", member: "AlternateCommitted",
+                        signature: "(ii)", arguments: [new DBus.int32(side), new DBus.int32(serial)]
+                    })
+            }, () => {})
         } else {
             // Commit the chosen glyph, never the originating A, S, 2 or 3.
             alternateSelected(symbol)
@@ -188,7 +205,10 @@ QtObject {
             InputContext.priv.shiftHandler.toggleShift()
     }
 
+    property int alternateGeneration: 0
+
     function cancelHolds() {
+        ++alternateGeneration
         leftHold.cancel()
         rightHold.cancel()
     }

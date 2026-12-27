@@ -35,7 +35,7 @@ UNIT = CONFIG/"systemd/user"/UNIT_NAME
 ROOT = Path.home()/".steam/steam"
 TEMPLATE = ROOT/"controller_base/templates/deck_plasma_keyboard.vdf"
 ABSENT = "__deck_plasma_unset__"
-RUNTIME_FILES = ("x11_symbols.py", "trackpad_settings.py", "bridge.py", "clipboard_text.py", "chord.py", "profile.py", "keyboard.py", "haptics.py", "personal.py",
+RUNTIME_FILES = ("native_symbols.py", "x11_symbols.py", "trackpad_settings.py", "bridge.py", "clipboard_text.py", "chord.py", "profile.py", "keyboard.py", "haptics.py", "personal.py",
                  "popup.py", "suppress-steam-osk.js", "field_return.py", "browser-field-return.js", "DeckSelector.qml", "DeckWordRow.qml", "DeckGameWordRow.qml",
                  "appearance.py", "DeckAppearance.qml", "DeckPalette.qml", "DeckAlternates.js", "DeckHold.qml", "DeckKeyHint.qml",
                  "DeckPrediction.js", "DeckGrammar.js", "DeckSuggestions.qml", "DeckWorker.js", "DeckLearning.js", "DeckPersonal.qml", "DeckNumberRow.qml", "DeckPasteKey.qml",
@@ -684,6 +684,7 @@ def runtime_changes(state):
 # The second bridge hash and the two field-return hashes identify the tested
 # pre-release build that preceded the final KWin script lifecycle fix.
 MANUAL_BASELINES = {
+    "native_symbols.py": {None},
     "x11_symbols.py": {None},
     "trackpad_settings.py": {None,
                              "ea99019353d2a7b6d765ce1a8ad4c5c2301e127fd6db96591b254bba544b36b4"},
@@ -719,10 +720,12 @@ MANUAL_BASELINES = {
                   "d474e77712693c000117329cdc13a825a53b85d8d33adc22bfe69001a810d50b",
                   "1c616ba2583bb84ac2b7b43a5197d84c6ad0e63ff784854140d4ad8995820a3e",
                   "e7bbda3f4c795cb62f569b165026d042d2c008ffff93049c55aa0f37120c0326",
-                  "a04d282acafb61af800671b7beb6de86fb502eed6b1480bc8436c96698961595"},
+                  "a04d282acafb61af800671b7beb6de86fb502eed6b1480bc8436c96698961595",
+                  "6f807f4ea64e096f3e6a24c33b2bd7dfe11f50333b40162da2078c8f23cc9a69"},
     "chord.py": {"15faef7fe5a065b4258474d7ffd13dc65985f622533bff9e50a1f8268c4f9e71",
                  "9b669812600daf5f6dc857a9d79a7ca1d00359fd8774a01ffce8a6dcfb5f7082",
-                 "3d062d4b6654834221588353e175fa67b3293b721e8f51b782899ae562702192"},
+                 "3d062d4b6654834221588353e175fa67b3293b721e8f51b782899ae562702192",
+                 "df456826910000a548e7e9fe2de2ae44c7341f56df9232376612fd78c7de6eb8"},
     "field_return.py": {"b67f64ed57287e1ef39edc9c1b1c684917e89a31869b95ca0b308d14c49ca085",
                         "e78858ba9c481c4f5df3bf458bd925e6b6406c265f758dd55fec5bf06f7610ec",
                         None, "0728de06b9c7d127ae395c4d8e51220965394ee8c466c97cf7a15822a39b4481",
@@ -734,7 +737,8 @@ MANUAL_BASELINES = {
                          "a486bb233c4a0b090829c5d9088299a27077fd85787f00635c9cf513896b3e37",
                          "52834dd6b3eb198c67d7498168e8ca4cd627dd5935949ec9be0a9a8823792b27",
                          "b91588a57bd944eba1e73d5dc29663419a65d885430017a6ec2c4b06b62c9221",
-                         "4d2ebcc7748007733c54bc4589fa3293fa1d8a9442c15d5540857bb92c01a9c4"},
+                         "4d2ebcc7748007733c54bc4589fa3293fa1d8a9442c15d5540857bb92c01a9c4",
+                         "39b6bf085b2f1d64f428979fd1d163365f84cb4b63882347fd3171f4d7993753"},
     "suppress-steam-osk.js": {"a014b5088486c6df9719f3c57d910ec55f28e7bad6afd3ce686852668fb89c03",
                               "3c89b9d680714acdba78c18262b20fbfcf78a83de2fb5a9eba72aacf4ad819b2"},
     "browser-field-return.js": {None, "356ada906b29bdf16ab48322eec199815785c85841fb923bd01b965b6f004140"},

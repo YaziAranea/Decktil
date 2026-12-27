@@ -345,7 +345,7 @@ def main():
             host.token = token
             # A desktop XID does not identify a specific, non-password field.
             # Leave the learning generation empty and never poll the personal store.
-            if not args.x11:
+            if not args.x11 and not request.get("private"):
                 host.reload_personal()
                 setting_timer.start()
             if use_owner:

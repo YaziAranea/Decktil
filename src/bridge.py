@@ -28,6 +28,7 @@ from popup import SteamPopupGuard
 import personal
 import trackpad_settings
 import x11_symbols
+from native_symbols import NativeSymbols
 import profile as mapping
 
 INTERFACE = "local.deck.PlasmaKeyboard"
@@ -198,6 +199,8 @@ def display_force(raw, thresholds=DEFAULT_PRESSURE):
 class Bridge(dbus.service.Object):
     thresholds = DEFAULT_PRESSURE
     symbol_xid = None
+    key_only = False
+    native_symbols = None
     report_reader = None
 
     def __init__(self, bus):
@@ -210,6 +213,7 @@ class Bridge(dbus.service.Object):
         self.popup_guard = SteamPopupGuard(bus)
         self.focus_window = None
         self.symbol_holds = {}
+        self.native_symbols = NativeSymbols(bus)
         self.codex_panel_limit = 0
         self.props = self.chord.properties
         self.fd = None
@@ -313,21 +317,23 @@ class Bridge(dbus.service.Object):
             return False
 
     def _symbol_target(self, state):
-        # KWin synthesizes physical keys for Xwayland clients without a text
-        # input protocol. Cache a verified X target only for those clients.
+        # For key-only clients KWin synthesizes physical key events. Use
+        # targeted XKB events for Xwayland and KWin itself for native clients.
         self.symbol_xid = None
+        self.key_only = False
         if (self.visible and not self.locked and not self.in_game and self.focus_window
                 and not state.get("activeClientSupportsTextInput", True)):
             self.symbol_xid = x11_symbols.active_xid(self.focus_window[1])
+            self.key_only = self.symbol_xid is None
 
-    @dbus.service.method(INTERFACE, in_signature="iis", out_signature="", sender_keyword="sender")
+    @dbus.service.method(INTERFACE, in_signature="iis", out_signature="i", sender_keyword="sender")
     def Alternate(self, side, serial, symbol, sender=None):
-        """Deliver one printable choice from a hold to its original Xwayland editor."""
+        """Deliver one printable choice from a hold to its original editor."""
         if side not in (1, 2) or len(symbol) != 1 or not symbol.isprintable():
-            return
+            return 0
         saved = self.symbol_holds.get(side)
         if not saved or serial != saved[0] or not self._input_method_sender(sender):
-            return
+            return 0
         _, epoch, xid, window = self.symbol_holds.pop(side)
 
         def current():
@@ -338,10 +344,18 @@ class Bridge(dbus.service.Object):
 
         try:
             if current() and not mapping.running_game():
-                x11_symbols.send_symbol(xid, str(symbol), current)
+                if xid is not None:
+                    x11_symbols.send_symbol(xid, str(symbol), current)
+                elif self.key_only and not self.chord._state().get("activeClientSupportsTextInput", True):
+                    return self.native_symbols.prepare(str(symbol), (sender, side, serial), current)
         except (RuntimeError, OSError, ValueError):
             # Delivery may already have started. Never replay into another field.
-            log.debug("Xwayland alternate unavailable")
+            log.debug("Keyboard alternate unavailable")
+        return 0
+
+    @dbus.service.method(INTERFACE, in_signature="ii", out_signature="", sender_keyword="sender")
+    def AlternateCommitted(self, side, serial, sender=None):
+        self.native_symbols.committed((sender, side, serial))
 
     @dbus.service.method(INTERFACE, in_signature="", out_signature="s", sender_keyword="sender",
                          async_callbacks=("reply", "error"))
@@ -471,6 +485,8 @@ class Bridge(dbus.service.Object):
         self.desktop_erase_until = 0.0
 
     def stop_input(self):
+        if self.native_symbols is not None and self.native_symbols.lease:
+            self.native_symbols.restore()
         self.cancel_erase()
         if self.last_frame is not None:
             self.Frame(0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
@@ -717,9 +733,9 @@ class Bridge(dbus.service.Object):
                         if press & (1 << side) and (clicks & (1 << side) or raw_force[side] >= self.thresholds.press):
                             self.force_samples[side] = info
                     mask = press | (preload << 2)
-                    if press & 3 and self.symbol_xid and self.ready:
+                    if press & 3 and (self.symbol_xid or self.key_only) and self.ready:
                         # Bit 5 tells this specific hold to use the guarded
-                        # Xwayland route. Ordinary taps still use Plasma.
+                        # key-only route. Ordinary taps still use Plasma.
                         mask |= 32
                         for bit in (1, 2):
                             if press & bit:

@@ -396,7 +396,7 @@ def watch_device(path, flags, callback):
         raise
 
 
-def drain_reports(read, auto, pilot):
+def drain_reports(read, auto, pilot, game=None):
     """Drain the current burst without waiting for the next HID report."""
     for _ in range(64):
         packet = read(64)
@@ -408,6 +408,8 @@ def drain_reports(read, auto, pilot):
             raise OSError('Device closed')
         if valid_report(packet):
             now = time.monotonic()
+            if game is not None and game.report(packet, now, pilot):
+                continue
             auto.report(packet, now)
             pilot.report(packet, now)
 
@@ -442,7 +444,9 @@ def main(*, big_picture=False):
             while b'\n' in buffer:
                 line, _, rest = buffer.partition(b'\n')
                 buffer[:] = rest
-                pilot.event(json.loads(line), time.monotonic())
+                message, now = json.loads(line), time.monotonic()
+                if not game.event(message, now):
+                    pilot.event(message, now)
             if len(buffer) > 65536:
                 raise ValueError('Panel event too long')
         except (OSError, ValueError, TypeError):
@@ -483,6 +487,10 @@ def main(*, big_picture=False):
         auto = AutoKeyboard(manual, request_stock, pilot.claim_manual)
         pilot.recent_editor = auto.recent_editor
         start_panel()
+    from game_overlay import GameOverlay
+    game = GameOverlay(big_picture, send, start_panel,
+                       EvdevOutput if big_picture else lambda owner: GamescopeOutput(),
+                       request_stock, layout=KdeLayout if big_picture else None, haptic_device=haptic_device)
     manual.observed_editor = auto.prediction_editor
     editor_watch = EditorWatch(type(manual.focus))
     def device_event(source, condition, read):
@@ -490,13 +498,14 @@ def main(*, big_picture=False):
         try:
             if condition & (GLib.IO_ERR | GLib.IO_HUP):
                 raise OSError('Device disconnected')
-            drain_reports(read, auto, pilot)
+            drain_reports(read, auto, pilot, game)
         except BlockingIOError:
             pass
         except OSError:
             os.close(fd)
             fd = None
             auto.a_down = None
+            game.device_lost()
             pilot.device_lost()
             return False
         return True
@@ -504,13 +513,14 @@ def main(*, big_picture=False):
     def poll():
         nonlocal fd, watch, next_device, opened_at
         now = time.monotonic()
-        last_sample = pilot.last_report_at if pilot.last_report_at is not None else opened_at
+        last_sample = game.last_report_at if game.last_report_at is not None else opened_at
         if fd is not None and now - last_sample > HID_SILENCE_SECONDS:
             LOG.warning('Controller reports stopped; releasing keyboard and reopening the read-only device')
             GLib.source_remove(watch)
             os.close(fd)
             fd = None
             auto.a_down = None
+            game.device_lost()
             pilot.device_lost()
         if fd is None and now >= next_device:
             next_device = now + 2
@@ -522,7 +532,13 @@ def main(*, big_picture=False):
                     LOG.info('Built-in Steam Deck controller connected (read-only)')
             except OSError:
                 pass
-        pilot.stock(stream.poll(mapping.steam_pid()), now)
+        events = stream.poll(mapping.steam_pid())
+        was_busy = game.busy
+        game.stock(events, now)
+        if was_busy:
+            game.tick(now)
+            return True
+        pilot.stock(events, now)
         auto.tick(now)
         if fd is not None and pilot.last_report_at is not None:
             observation = editor_watch.poll(now, manual.xid)
@@ -544,6 +560,7 @@ def main(*, big_picture=False):
     try:
         loop.run()
     finally:
+        game.shutdown()
         editor_watch.close()
         pilot.stop(restore=True)
         if fd is not None:

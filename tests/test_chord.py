@@ -115,6 +115,26 @@ class KeyboardActions(unittest.TestCase):
         self.action.update(True, True)
         self.assertTrue(self.action.want_open)
 
+    def test_game_shortcut_yields_to_the_game_panel_even_before_registry_update(self):
+        log = self.root / "logs/controller_ui.txt"
+        log.parent.mkdir()
+        log.write_bytes(b"")
+        self.enterContext(patch.object(chord.mapping, "steam_pid", return_value=123))
+        self.action.poll_desktop_actions()
+        log.write_bytes(b"[01] OnFocusWindowChanged to game window type: AppID 3456200001, test\n")
+        self.action.poll_desktop_actions()
+        self.assertTrue(self.action.client_ui)
+        self.action.update(True, True)
+        self.assertIsNone(self.action.stage)
+        self.steam.assert_not_called()
+        self.action.update(False, False)
+        with log.open("ab") as stream:
+            stream.write(b"[02] " + chord.DESKTOP_FOCUS + b"\n")
+        self.action.poll_desktop_actions()
+        self.assertFalse(self.action.client_ui)
+        self.action.update(True, True)
+        self.assertEqual(self.action.stage, "activate")
+
     def test_same_batch_open_close_still_shows_plasma(self):
         log = self.root / "logs/controller_ui.txt"
         log.parent.mkdir()

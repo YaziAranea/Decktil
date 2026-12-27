@@ -25,7 +25,9 @@ DESKTOP_FOCUS = b"OnFocusWindowChanged to window type: k_nGameIDControllerConfig
 
 
 def _client_focus(line):
-    if line.endswith(CLIENT_FOCUS):
+    # RunningAppID can be zero for a non-Steam shortcut. Once Steam has
+    # assigned its own game profile, the desktop bridge must stand aside.
+    if line.endswith(CLIENT_FOCUS) or b"] OnFocusWindowChanged to game window type: AppID " in line:
         return True
     if line.endswith(DESKTOP_FOCUS):
         return False
@@ -37,7 +39,7 @@ def _initial_client_focus():
     # keyboard and Guide action sets can briefly select 769 on any desktop.
     try:
         for line in mapping.recent_log("controller_ui.txt"):
-            if "OnFocusWindowChanged to window type:" in line:
+            if "OnFocusWindowChanged to " in line:
                 owner = _client_focus(line.encode())
                 if owner is not None:
                     return owner

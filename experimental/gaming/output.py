@@ -136,6 +136,8 @@ class GamescopeOutput:
         remaining = self._last_commit + .13 - time.monotonic()
         if remaining > 0:
             time.sleep(remaining)
+        if getattr(self, 'paste_display', None):
+            return paste_to_xwindow(owner, guard, display_name=self.paste_display)
         return paste_to_xwindow(owner, guard)
 
     def action(self, name, guard):

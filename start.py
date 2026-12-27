@@ -19,7 +19,7 @@ MENU_ID = "io.github.YaziAranea.SteamDeckPlasmaKeyboard.desktop"
 GAMING_FILES = (
     "install-pilot.py", "decktil-bigpicture.service", "decktil-gaming-pilot.service",
     "accessible_inline.py", "auto_keyboard.py", "bigpicture_focus.py", "controller.py",
-    "evdev_output.py", "focus.py", "inline_state.py", "kde_layout.py", "manual.py",
+    "evdev_output.py", "focus.py", "game_focus.py", "game_profile.py", "game_overlay.py", "inline_state.py", "kde_layout.py", "manual.py",
     "output.py", "overlay.py", "panel.py", "panel.qml", "search_space.py",
     "session.py", "typed_context.py", "x11_session.py", "x11_output.py", "x11_field.py",
 )

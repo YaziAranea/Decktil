@@ -201,7 +201,7 @@ def build(snapshot, *, x11=False):
         shutil.copyfile(ROOT / "src/words" / name, words / name)
     gaming = snapshot / "experimental" / "gaming"
     gaming.mkdir(parents=True)
-    for name in ("controller.py", "focus.py", "output.py", "overlay.py", "session.py", "panel.py", "panel.qml",
+    for name in ("controller.py", "focus.py", "game_focus.py", "game_profile.py", "game_overlay.py", "output.py", "overlay.py", "session.py", "panel.py", "panel.qml",
                  "manual.py", "bigpicture_focus.py", "evdev_output.py", "kde_layout.py",
                  "auto_keyboard.py", "inline_state.py", "accessible_inline.py", "typed_context.py", "search_space.py"):
         shutil.copyfile(HERE / name, gaming / name)
