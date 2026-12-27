@@ -41,6 +41,25 @@ class ManualTests(unittest.TestCase):
         p.report(report(guide=True, x=True), now+.01)
         p.report(report(), now+.08)
 
+    def test_hidden_reports_keep_pressure_and_reset_the_chord_edge(self):
+        p = self.manual
+        p.report(report(guide=True, x=True), .02)  # Held at startup.
+        pressed = bytearray(report(touch=3))
+        struct.pack_into("<HH", pressed, 56, 1240, 1350)
+        p.report(bytes(pressed), .024)
+        last = report(guide=True)
+        p.report(last, .028)
+        p.report(bytes(64), .03)
+        self.assertFalse(self.warms)
+        self.assertIs(p.last_report, last)
+        self.assertEqual(p.last_report_at, .028)
+        self.assertEqual(p.previous_forces, (1240, 1350))
+        self.assertIs(p.edge.x_down, False)
+        p.report(report(guide=True, x=True), .032)
+        self.assertEqual(self.warms, [True])
+        p.report(report(), .036)
+        self.assertEqual(p.release_at, .036)
+
     def test_first_press_warms_and_shows_after_release_then_toggles(self):
         p = self.manual
         self.chord(p)

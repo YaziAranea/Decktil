@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 """Route Deck pad positions to the open Plasma input method in Desktop Mode."""
 from dataclasses import dataclass
+import io
 import json
 import logging
 import math
@@ -195,6 +196,7 @@ def display_force(raw, thresholds=DEFAULT_PRESSURE):
 
 class Bridge(dbus.service.Object):
     thresholds = DEFAULT_PRESSURE
+    report_reader = None
 
     def __init__(self, bus):
         self.name = dbus.service.BusName(INTERFACE, bus, do_not_queue=True)
@@ -502,6 +504,7 @@ class Bridge(dbus.service.Object):
         self.field_return.cancel()
         self.panel_epoch += 1
         self.popup_guard.set_enabled(False)
+        self.report_reader = None
         if self.fd is not None:
             os.close(self.fd)
             self.fd = None
@@ -513,10 +516,14 @@ class Bridge(dbus.service.Object):
         try:
             if condition & (GLib.IO_HUP | GLib.IO_ERR):
                 raise OSError("Deck disconnected")
+            # Read each HID packet once, without buffering or taking ownership
+            # of the descriptor used for haptics. An empty queue returns None.
+            if self.report_reader is None or self.report_reader.fileno() != fd:
+                self.report_reader = io.FileIO(fd, "rb", closefd=False)
+            read = self.report_reader.read
             for _ in range(64):
-                try:
-                    report = os.read(fd, 64)
-                except BlockingIOError:
+                report = read(64)
+                if report is None:
                     break
                 if not report:
                     raise OSError("Deck disconnected")
@@ -542,6 +549,13 @@ class Bridge(dbus.service.Object):
                     if self.update_input_owner():
                         self.visibility()
                     continue
+                # Always process shortcuts and releases above, even while hidden.
+                # No pad preview, timer or profile lookup is needed until KWin
+                # shows the panel. Clear any old press before a new baseline.
+                if not self.visible:
+                    self.cancel_erase()
+                    self.last_down = self.preview_baseline = None
+                    continue
                 held_erase = self.erase_serial is not None and self.erase_release_deadline == float("inf")
                 if held_erase and guide_down:
                     self.cancel_erase()
@@ -561,10 +575,10 @@ class Bridge(dbus.service.Object):
                 preview = (not route_pads and time.monotonic() >= self.desktop_erase_until)
                 if not preview:
                     self.preview_baseline = None
-                if not self.visible or closing or preview:
+                if closing or preview:
                     self.cancel_erase()
                     self.last_down = None
-                    if not self.visible or closing or not self.profile_waiting or self.verified_pin is not None:
+                    if closing or not self.profile_waiting or self.verified_pin is not None:
                         self.preview_baseline = None
                         continue
                     # Each side can establish its own release baseline. A

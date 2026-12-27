@@ -148,6 +148,51 @@ class DesktopOskHandoff(unittest.TestCase):
                 a.read_reports(rd, GLib.IO_IN)
         return report
 
+    def test_hidden_panel_drains_queue_and_preserves_shortcut_edges(self):
+        a = self.adapter
+        report = self.physical_reports()
+        a.visible = a.ready = False
+        a.chord._state()["visible"] = False
+        a.last_down = 1
+        a.preview_baseline = (10.0, 1, 1, 1)
+        a.erase_serial = 123
+        with patch.object(a, "can_route", side_effect=AssertionError("hidden pad routing")):
+            report(touches=3, queued=True)
+            report(x=True, guide=True, queued=True)
+            report()
+            a.chord._request.assert_called_once_with(True)
+            self.assertFalse(a.chord.x)
+            self.assertFalse(a.chord.armed)
+            self.assertIsNone(a.last_down)
+            self.assertIsNone(a.preview_baseline)
+            self.assertIsNone(a.erase_serial)
+            a.CancelRepeat.assert_called_once_with()
+            a.Frame.assert_not_called()
+            reader = a.report_reader
+            self.assertEqual(a.read_reports(a.fd, GLib.IO_IN), GLib.SOURCE_CONTINUE)
+            self.assertIs(a.report_reader, reader)
+            self.assertEqual(reader.fileno(), a.fd)
+        a.ready = a.visible = True
+        report(pad=True)
+        report()
+        report(pad=True)
+        self.assertEqual([c.args[5] & 3 for c in a.Frame.call_args_list if c.args[5] & 3], [1])
+
+    def test_report_reader_distinguishes_empty_queue_from_disconnect(self):
+        a = self.adapter
+        rd, wr = os.pipe2(os.O_NONBLOCK)
+        a.fd = rd
+        a.popup_guard = Mock()
+        a.panel_epoch = 0
+        a.sync_profile = Mock()
+        self.assertEqual(a.read_reports(rd, GLib.IO_IN), GLib.SOURCE_CONTINUE)
+        self.assertEqual(a.fd, rd)
+        os.close(wr)
+        self.assertEqual(a.read_reports(rd, GLib.IO_IN), GLib.SOURCE_REMOVE)
+        self.assertIsNone(a.report_reader)
+        self.assertIsNone(a.fd)
+        a.sync_profile.assert_called_once_with()
+
     def test_early_switch_never_overrides_a_firm_setting(self):
         a = self.adapter
         report = self.physical_reports()

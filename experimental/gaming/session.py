@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 """Opt-in Decktil pilot for the SteamOS Gamescope session."""
+import io
 import json
 import logging
 import os
@@ -382,6 +383,35 @@ def request_stock(action):
     return bool(steam_pid()) and _steam_request(action)
 
 
+def watch_device(path, flags, callback):
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        # Each watch borrows its own fd. Device loss, the silence guard and
+        # shutdown keep ownership even when Linux reuses the descriptor.
+        reader = io.FileIO(fd, 'rb', closefd=False)
+        watch = GLib.io_add_watch(fd, GLib.PRIORITY_DEFAULT, flags, callback, reader.read)
+        return fd, watch
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def drain_reports(read, auto, pilot):
+    """Drain the current burst without waiting for the next HID report."""
+    for _ in range(64):
+        packet = read(64)
+        # Unbuffered FileIO uses None for EAGAIN, avoiding an exception on
+        # every wake-up. EOF still signals a lost controller.
+        if packet is None:
+            return
+        if not packet:
+            raise OSError('Device closed')
+        if valid_report(packet):
+            now = time.monotonic()
+            auto.report(packet, now)
+            pilot.report(packet, now)
+
+
 def main(*, big_picture=False):
     from auto_keyboard import AutoKeyboard, EditorWatch
     if not os.environ.get('DISPLAY') or (not big_picture and not os.environ.get('GAMESCOPE_WAYLAND_DISPLAY')):
@@ -455,19 +485,12 @@ def main(*, big_picture=False):
         start_panel()
     manual.observed_editor = auto.prediction_editor
     editor_watch = EditorWatch(type(manual.focus))
-    def device_event(source, condition):
+    def device_event(source, condition, read):
         nonlocal fd
         try:
             if condition & (GLib.IO_ERR | GLib.IO_HUP):
                 raise OSError('Device disconnected')
-            for _ in range(64):
-                packet = os.read(source, 64)
-                if not packet:
-                    raise OSError('Device closed')
-                now = time.monotonic()
-                if valid_report(packet):
-                    auto.report(packet, now)
-                pilot.report(packet, now)
+            drain_reports(read, auto, pilot)
         except BlockingIOError:
             pass
         except OSError:
@@ -494,9 +517,8 @@ def main(*, big_picture=False):
             try:
                 path = deck_device()
                 if path is not None:
-                    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+                    fd, watch = watch_device(path, flags, device_event)
                     opened_at = now
-                    watch = GLib.io_add_watch(fd, GLib.PRIORITY_DEFAULT, flags, device_event)
                     LOG.info('Built-in Steam Deck controller connected (read-only)')
             except OSError:
                 pass

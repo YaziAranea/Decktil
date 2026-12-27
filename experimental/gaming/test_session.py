@@ -1,9 +1,11 @@
+import io
+import os
 import unittest
 from unittest.mock import Mock, patch
 
 from output import GamescopeOutput
 
-from session import Pilot
+from session import GLib, Pilot, drain_reports, watch_device
 from test_controller import report
 
 
@@ -35,6 +37,81 @@ class Output:
 
     def close(self):
         self.closed = True
+
+
+class ReportReaderTests(unittest.TestCase):
+    def test_reopen_after_disconnection_and_silence_uses_fresh_reader(self):
+        auto, pilot = Mock(), Mock()
+        flags = GLib.IO_IN | GLib.IO_ERR | GLib.IO_HUP
+        context = GLib.MainContext.default()
+        lost = []
+
+        def event(source, condition, read):
+            if condition & (GLib.IO_ERR | GLib.IO_HUP):
+                lost.append(source)
+                return False
+            drain_reports(read, auto, pilot)
+            return True
+
+        for i, disconnected in enumerate((True, False, True)):
+            rd, wr = os.pipe2(os.O_NONBLOCK)
+            fd, watch = watch_device(f'/proc/self/fd/{rd}', flags, event)
+            os.close(rd)
+            try:
+                sequence = [report(touch=i), report(touch=i, click=i), report()]
+                os.write(wr, b''.join(sequence))
+                for _ in range(16):
+                    context.iteration(False)
+                    if pilot.report.called:
+                        break
+                self.assertEqual([c.args[0] for c in pilot.report.call_args_list], sequence)
+                self.assertEqual(auto.report.call_args_list, pilot.report.call_args_list)
+                auto.report.reset_mock()
+                pilot.report.reset_mock()
+                if disconnected:
+                    os.close(wr)
+                    wr = None
+                    for _ in range(16):
+                        context.iteration(False)
+                        if lost:
+                            break
+                    self.assertEqual(lost, [fd])
+                    lost.clear()
+                else:
+                    GLib.source_remove(watch)
+                os.fstat(fd)
+            finally:
+                if context.find_source_by_id(watch) is not None:
+                    GLib.source_remove(watch)
+                os.close(fd)
+                if wr is not None:
+                    os.close(wr)
+
+    def test_idle_burst_limit_and_disconnect(self):
+        rd, wr = os.pipe2(os.O_NONBLOCK)
+        self.addCleanup(os.close, rd)
+        auto, pilot = Mock(), Mock()
+        first, second = report(), report(guide=True, x=True)
+        try:
+            with io.FileIO(rd, 'rb', closefd=False) as reader:
+                drain_reports(reader.read, auto, pilot)
+                pilot.report.assert_not_called()
+                os.write(wr, first + bytes(64) + second)
+                drain_reports(reader.read, auto, pilot)
+                self.assertEqual([c.args[0] for c in pilot.report.call_args_list], [first, second])
+                self.assertEqual(auto.report.call_args_list, pilot.report.call_args_list)
+                auto.report.reset_mock()
+                pilot.report.reset_mock()
+                burst = iter([first] * 64 + [second, None])
+                drain_reports(lambda _: next(burst), auto, pilot)
+                self.assertEqual(pilot.report.call_count, 64)
+                self.assertEqual(next(burst), second)
+            os.fstat(rd)  # Closing the reader must not close the borrowed fd.
+        finally:
+            os.close(wr)
+        with io.FileIO(rd, 'rb', closefd=False) as reader:
+            with self.assertRaisesRegex(OSError, 'Device closed'):
+                drain_reports(reader.read, auto, pilot)
 
 
 class SessionTests(unittest.TestCase):

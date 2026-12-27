@@ -57,6 +57,13 @@ class ManualPilot(Pilot):
     def report(self, packet, now):
         if not valid_report(packet):
             return
+        if (self.target is None and not self.visible and not self.waiting
+                and not self.native_handoff and not packet[8] & 0x40):
+            # Without X there is no opening chord. Keep the release edge,
+            # pressure history and timestamp for the next handoff.
+            self.remember_report(packet, now)
+            self.edge.x_down = False
+            return
         super().report(packet, now)
         if (self.waiting and self.release_at is None
                 and not (packet[8] & 0x40 or packet[9] & 0x20)):
