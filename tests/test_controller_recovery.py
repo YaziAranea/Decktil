@@ -13,8 +13,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import controller_recovery as recovery
 
 
-def frame(contacts):
+def frame(contacts, sequence=0):
     data = bytearray(b"\x01\x00\x09\x40" + bytes(60))
+    struct.pack_into("<I", data, 4, sequence)
     data[10] = contacts << 3
     return bytes(data)
 
@@ -24,18 +25,52 @@ class TouchProbeTests(unittest.TestCase):
         probe = recovery.TouchProbe()
         self.assertEqual(probe.result(), {"reports": False, "left": False, "right": False})
         probe.observe(bytes(64))
-        probe.observe(frame(1))
+        probe.observe(frame(1, 0xffffffff))
         probe.observe(frame(1))
         probe.observe(frame(3)[:-1])
-        click_without_right_touch = bytearray(frame(1))
+        click_without_right_touch = bytearray(frame(1, 1))
         click_without_right_touch[10] |= 4
         probe.observe(click_without_right_touch)
         self.assertEqual(probe.result(), {"reports": True, "left": False, "right": False})
-        probe.observe(frame(3))
+        probe.observe(frame(3, 2))
         self.assertEqual(probe.result(), {"reports": True, "left": False, "right": True})
-        probe.observe(frame(2))
-        probe.observe(frame(3))
+        probe.observe(frame(2, 3))
+        probe.observe(frame(3, 4))
         self.assertEqual(probe.result(), {"reports": True, "left": True, "right": True})
+
+    def check_stream(self, *, missing=1, held=False, stick=0, tilt=0, lift=None,
+                     drop=None, frames=1501):
+        probe = recovery.TouchProbe()
+        with patch.object(recovery.time, "monotonic") as clock:
+            for i in range(frames):
+                if i == drop:
+                    continue
+                clock.return_value = i / 250
+                contacts = (missing if held else 0) | (3 ^ missing if i > 10 else 0)
+                packet = bytearray(frame(contacts, (0xffffff80 + i) & 0xffffffff))
+                if i != lift:
+                    packet[13] = stick << 6
+                    if tilt:
+                        struct.pack_into("<h", packet, 48 if tilt == 1 else 52, -20000)
+                probe.observe(packet)
+        return probe.result()
+
+    def test_continuous_same_side_stick_signal_is_a_hint_only(self):
+        for bit, name in ((1, "left"), (2, "right")):
+            with self.subTest(side=name):
+                hint = name + "_hint"
+                self.assertEqual(self.check_stream(missing=bit, stick=bit)[hint], "stick_touch")
+                self.assertEqual(self.check_stream(missing=bit, tilt=bit)[hint], "stick_deflected")
+                self.assertEqual(self.check_stream(missing=bit, stick=bit, held=True)[hint], "held")
+                self.assertEqual(self.check_stream(missing=bit, stick=bit, lift=630)[hint], "no_contact")
+                self.assertEqual(self.check_stream(missing=bit, tilt=bit, lift=640)[hint], "no_contact")
+                self.assertEqual(self.check_stream(missing=bit, stick=bit ^ 3)[hint], "no_contact")
+
+    def test_incomplete_reports_never_imply_a_held_stick(self):
+        self.assertEqual(self.check_stream(stick=1, frames=100),
+                         {"reports": True, "left": False, "right": True})
+        self.assertEqual(self.check_stream(stick=1, drop=250),
+                         {"reports": True, "left": False, "right": True, "interrupted": True})
 
     def test_probe_reads_contacts_from_a_readonly_fd_without_subprocesses(self):
         reader, writer = os.pipe()

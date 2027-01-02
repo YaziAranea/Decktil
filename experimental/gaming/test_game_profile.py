@@ -2,6 +2,7 @@
 from pathlib import Path
 import json
 import os
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import Mock, patch, call
@@ -201,11 +202,12 @@ class GameProfileTests(unittest.TestCase):
             self.wait(seconds)
             if M.forced_profile() is None:
                 self.activate(HELPER)
-        self.send.side_effect = None
+        self.send.side_effect = lambda app: self.activate(0) if not app else None
         self.guard.side_effect = [True, True, False]
         with patch.object(game.time, "sleep", side_effect=delayed):
             self.assertFalse(self.profile.acquire(APP, self.guard))
         self.assertEqual(self.send.call_args_list, [call(HELPER), call(0)])
+        self.assertFalse(self.profile.path.exists())
 
     def test_x_or_b_output_in_default_diamond_set_refuses_handoff(self):
         for button in ("button_x", "button_b"):
@@ -252,6 +254,172 @@ class GameProfileTests(unittest.TestCase):
         self.send.side_effect = self.activate
         self.profile.release()
         self.assertFalse(self.profile.path.exists())
+
+    def test_transient_dispatch_error_is_retried_in_one_release(self):
+        self.assertTrue(self.profile.acquire(APP, self.guard))
+
+        def dispatch(app):
+            self.assertEqual(app, 0)
+            if self.send.call_count == 2:
+                raise OSError("Steam client temporarily unavailable")
+            self.activate(app)
+
+        self.send.side_effect = dispatch
+        self.profile.release()
+        self.assertEqual(self.send.call_args_list, [call(HELPER), call(0), call(0)])
+        self.assertFalse(self.profile.path.exists())
+        self.assertTrue(self.profile.can_acquire(APP))
+
+    def test_guide_masks_an_ignored_first_unpin(self):
+        self.assertTrue(self.profile.acquire(APP, self.guard))
+        self.log(f"Queueing activation for controller: {INDEX} app: 443510", "controller.txt")
+
+        def dispatch(app):
+            self.assertTrue(self.profile.path.exists())
+            if self.send.call_count == 3:
+                self.activate(app)
+
+        self.send.side_effect = dispatch
+        self.profile.release()
+        self.assertEqual(self.send.call_args_list, [call(HELPER), call(0), call(0)])
+        self.assertIsNone(M.forced_profile())
+        self.assertFalse(self.profile.path.exists())
+
+    def test_delayed_unpin_confirmation_does_not_repeat(self):
+        self.assertTrue(self.profile.acquire(APP, self.guard))
+
+        def delayed(delay):
+            self.wait(delay)
+            self.assertTrue(self.profile.path.exists())
+            self.activate(0)
+
+        self.send.side_effect = None
+        with patch.object(game.time, "sleep", side_effect=delayed):
+            self.profile.release()
+        self.assertEqual(self.send.call_args_list, [call(HELPER), call(0)])
+        self.assertIsNone(M.forced_profile())
+        self.assertFalse(self.profile.path.exists())
+
+    def test_slow_launcher_does_not_start_another_timeout(self):
+        self.assertTrue(self.profile.acquire(APP, self.guard))
+
+        def timeout(_):
+            self.wait(3)
+            raise subprocess.TimeoutExpired("steam", 3)
+
+        self.send.side_effect = timeout
+        with self.assertLogs(game.LOG, level="WARNING"):
+            self.profile.release()
+        self.assertEqual(self.send.call_args_list, [call(HELPER), call(0)])
+        self.assertTrue(self.profile.path.exists())
+        self.send.side_effect = self.activate
+
+    def test_missing_logs_do_not_confirm_release_or_authorize_retries(self):
+        self.assertTrue(self.profile.acquire(APP, self.guard))
+
+        def rotation(_):
+            (self.logs / "controller_ui.txt").unlink()
+            (self.logs / "controller.txt").unlink()
+
+        self.send.side_effect = rotation
+        with self.assertLogs(game.LOG, level="WARNING"):
+            self.profile.release()
+        self.assertEqual(self.send.call_args_list, [call(HELPER), call(0)])
+        self.assertTrue(self.profile.path.exists())
+        self.activate(APP)
+        self.profile.release()
+        self.assertFalse(self.profile.path.exists())
+        self.assertEqual(self.send.call_args_list, [call(HELPER), call(0)])
+
+    def test_late_automatic_selection_allows_a_new_game_panel(self):
+        for mask in (443510, 769):
+            with self.subTest(mask=mask):
+                self.send.reset_mock()
+                self.assertTrue(self.profile.acquire(APP, self.guard))
+                self.log(f"Queueing activation for controller: {INDEX} app: {mask}", "controller.txt")
+                self.send.side_effect = lambda _: self.log("OnFocusWindowChanged to overlay window")
+                with self.assertLogs(game.LOG, level="WARNING"):
+                    self.profile.release()
+                self.assertTrue(self.profile.path.exists())
+                self.assertFalse(self.profile.can_acquire(APP))
+
+                # The controller first returns to the game, then the user
+                # presses Guide+X again before Decktil checks eligibility.
+                self.activate(APP)
+                self.log(f"Queueing activation for controller: {INDEX} app: 443510", "controller.txt")
+                self.assertTrue(self.profile.can_acquire(APP))
+                self.assertTrue(self.profile.path.exists())
+                self.assertEqual(self.send.call_args_list, [call(HELPER), call(0)])
+                self.activate(APP)
+                self.send.side_effect = self.activate
+                self.assertTrue(self.profile.acquire(APP, self.guard))
+                self.profile.release()
+                self.assertFalse(self.profile.path.exists())
+
+    def test_stale_selection_without_focus_evidence_does_not_retire_lease(self):
+        self.assertTrue(self.profile.acquire(APP, self.guard))
+
+        def partial_rotation(_):
+            (self.logs / "controller_ui.txt").unlink()
+            self.log(f"Loaded Config for Local Selection Path for App ID {APP}, Controller {INDEX}: controller_neptune.vdf")
+            self.log(f"Queueing activation for controller: {INDEX} app: {APP}", "controller.txt")
+
+        self.send.side_effect = partial_rotation
+        with self.assertLogs(game.LOG, level="WARNING"):
+            self.profile.release()
+        self.assertFalse(self.profile.can_acquire(APP))
+        self.assertTrue(self.profile.path.exists())
+        self.assertEqual(self.send.call_args_list, [call(HELPER), call(0)])
+        self.activate(APP)
+        self.assertTrue(self.profile.can_acquire(APP))
+
+    def test_unconfirmed_unpin_keeps_lease_for_recovery(self):
+        self.assertTrue(self.profile.acquire(APP, self.guard))
+        self.send.side_effect = None
+        with self.assertLogs(game.LOG, level="WARNING"):
+            self.profile.release()
+        self.assertEqual(self.send.call_args_list, [call(HELPER)] + [call(0)] * 3)
+        self.assertTrue(self.profile.path.exists())
+        self.assertFalse(self.profile.can_acquire(APP))
+        self.send.side_effect = self.activate
+        game.GameProfile().release()
+        self.assertFalse(self.profile.path.exists())
+
+    def test_replaced_lease_is_never_removed_or_retried(self):
+        self.assertTrue(self.profile.acquire(APP, self.guard))
+        saved = json.loads(self.profile.path.read_text())
+        saved["app"] += 1
+        self.send.side_effect = lambda _: M.atomic_text(self.profile.path, json.dumps(saved))
+        self.profile.release()
+        self.assertEqual(self.send.call_args_list, [call(HELPER), call(0)])
+        self.assertEqual(json.loads(self.profile.path.read_text()), saved)
+        self.profile.path.unlink()
+
+    def test_retry_aborts_on_steam_restart_or_transfer_of_ownership(self):
+        for change in ("restart", "foreign", "desktop", "shortcut"):
+            with self.subTest(change=change):
+                self.send.reset_mock()
+                self.activate(APP)
+                self.assertTrue(self.profile.acquire(APP, self.guard))
+
+                def transfer(_):
+                    if change == "restart":
+                        self.pid.return_value = os.getppid()
+                    elif change == "foreign":
+                        self.activate(42)
+                    elif change == "desktop":
+                        M.STATE.write_text("{}")
+                    else:
+                        self.shortcut.write_text(json.dumps({"appid": HELPER + 1}))
+
+                self.send.side_effect = transfer
+                self.profile.release()
+                self.assertEqual(self.send.call_args_list, [call(HELPER), call(0)])
+                self.pid.return_value = os.getpid()
+                self.send.side_effect = self.activate
+                M.STATE.unlink(missing_ok=True)
+                self.shortcut.write_text(json.dumps({"appid": HELPER}))
+                self.profile.path.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

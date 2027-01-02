@@ -249,6 +249,17 @@ def private_session(root):
     assert probe_attempts.read_text().splitlines() == ["probe"] and not attempts.exists()
     assert has_text(window.t("trackpad_left") + ": " + window.t("trackpad_touch_missing"))
     assert has_text(window.t("trackpad_right") + ": " + window.t("trackpad_touch_seen"))
+    for language in (1, 0):
+        window.language.set_active(language)
+        for hint in ("held", "stick_touch", "stick_deflected", "no_contact"):
+            window.trackpad_result["left_hint"] = hint
+            window.render()
+            assert has_text(window.t("trackpad_left") + ": " + window.t("trackpad_" + hint))
+            assert has_text(window.t("trackpad_right") + ": " + window.t("trackpad_touch_seen"))
+        del window.trackpad_result["left_hint"]
+        window.trackpad_result["interrupted"] = True
+        window.render()
+        assert has_text(window.t("trackpad_interrupted"))
     click("back")
     click("trackpad_reset")
     assert window.pending and has_text(window.t("trackpad_resetting"))

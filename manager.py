@@ -174,8 +174,18 @@ COPY = {
     "trackpad_touch_missing": ("новое касание не замечено", "no new touch detected"),
     "trackpad_no_reports": ("Контроллер не прислал данных за время проверки.",
                            "No controller reports arrived during the check."),
-    "trackpad_probe_scope": ("Проверка показывает, видит ли контроллер касания. Сила нажатия не измеряется.",
-                            "This checks whether the controller detects touch. It does not measure pressure."),
+    "trackpad_probe_scope": ("Оставьте стики свободными. Проверка читает сигналы контроллера и не меняет настройки.",
+                            "Leave both sticks untouched. This check reads controller signals without changing settings."),
+    "trackpad_held": ("сигнал касания был непрерывным. Отпустите трекпад перед проверкой.",
+                      "Contact was present throughout. Lift your finger before starting the check."),
+    "trackpad_stick_touch": ("нет нового касания. Стик всё время регистрировал палец. Проверьте блокировку трекпада в Steam.",
+                             "The stick reported continuous touch. Check Trackpad Lockout in Steam."),
+    "trackpad_stick_deflected": ("нет нового касания. Стик всё время отклонён. Проверьте его калибровку в Steam.",
+                                 "The stick reported a large deflection throughout. Check stick calibration in Steam."),
+    "trackpad_no_contact": ("нет сигнала касания. Сила нажатия на результат не влияет.",
+                             "If you swiped, the controller did not report a touch. The pressure threshold does not affect this check."),
+    "trackpad_interrupted": ("В потоке данных были пропуски. Проверку лучше повторить.",
+                             "There were gaps in controller data. Repeat the check."),
     "trackpad_probe_failed": ("Не удалось запустить проверку.", "Could not run the trackpad check."),
     "trackpad_error_probe_context": ("Проверка доступна на разблокированном рабочем столе KDE без запущенной игры.",
                                     "Check trackpads on an unlocked KDE desktop with no game running."),
@@ -817,15 +827,21 @@ class KeyboardWindow(Gtk.ApplicationWindow):
         self.body.add(top)
         self.pressure_control()
         box = self.card("trackpad_test")
-        box.add(label(self.t("trackpad_instructions")))
-        box.add(label(self.t("trackpad_probe_scope"), "deck-caption"))
+        if not self.trackpad_result:
+            box.add(label(self.t("trackpad_instructions")))
+            box.add(label(self.t("trackpad_probe_scope"), "deck-caption"))
         if self.trackpad_probe_error:
             box.add(label(self.t(self.trackpad_probe_error)))
         if self.trackpad_result:
             if self.trackpad_result["reports"]:
                 for side in ("left", "right"):
+                    hint = self.trackpad_result.get(side + "_hint")
                     key = "trackpad_touch_seen" if self.trackpad_result[side] else "trackpad_touch_missing"
+                    if not self.trackpad_result[side] and hint in ("held", "stick_touch", "stick_deflected", "no_contact"):
+                        key = "trackpad_" + hint
                     box.add(label(self.t("trackpad_" + side) + ": " + self.t(key), "deck-setting-title"))
+                if self.trackpad_result.get("interrupted") is True:
+                    box.add(label(self.t("trackpad_interrupted")))
             else:
                 box.add(label(self.t("trackpad_no_reports"), "deck-setting-title"))
         if self.pending:

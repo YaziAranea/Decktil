@@ -20,6 +20,11 @@ _GUIDE = 443510
 _OTHER = {0, mapping.DESKTOP, mapping.STEAM_UI, _GUIDE}
 _ERRORS = (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError)
 _NEPTUNE = re.compile(r"(?:^|/)[^/]*_neptune\.vdf$")
+_UNPIN_ATTEMPTS = 3
+_UNPIN_WAIT = .32
+# The Steam launcher can take 3 s to time out. Leave room for one call and
+# its confirmation within the gaming services' 5 s shutdown grace period.
+_UNPIN_RETRY_WINDOW = 1.5
 
 
 def _shortcut():
@@ -128,13 +133,31 @@ def _controller(appid, allow_overlay):
     # a keyboard for a different application must not qualify as the game.
     if active == mapping.STEAM_UI and stock != appid:
         return None
+    if _underlying_app(index) == appid:
+        return index
+    return None
+
+
+def _underlying_app(index):
     for line in islice(mapping.recent_log("controller.txt"), 1024):
         match = mapping.FOCUS.search(line)
         if match and int(match[1]) == index:
             app = int(match[2]) & 0xffffffff
             if app not in (_GUIDE, mapping.STEAM_UI):
-                return index if app == appid else None
+                return app
     return None
+
+
+def _released(saved, pin):
+    if pin is not None:
+        return pin != saved["helper"]
+    # forced_profile() also returns None for missing logs. Require an actual
+    # automatic focus decision and a controller selection outside Guide/OSK.
+    for line in islice(mapping.recent_log("controller_ui.txt"), 1024):
+        if "OnFocusWindowChanged" in line and "On Screen Keyboard Forcing" not in line:
+            return ("URL Forcing" not in line
+                    and _underlying_app(saved["index"]) not in (None, saved["helper"]))
+    return False
 
 
 @contextmanager
@@ -150,6 +173,7 @@ class GameProfile:
         self.path = mapping.RUNTIME / "decktil-game-profile.json"
         self._owner = None
         self._lease = None
+        self._pending_release = None
         self._template = None
 
     def _claim(self):
@@ -163,13 +187,26 @@ class GameProfile:
         self._owner = stream
         return True
 
+    def _available(self, steam, helper):
+        pin = mapping.forced_profile()
+        if pin not in (None, 0) or self.path.is_symlink():
+            return False
+        if not self.path.exists():
+            return True
+        # Steam may defer automatic selection until Guide is released. This
+        # check is read-only. Only acquire(), under both locks, may replace
+        # our own retired lease after rechecking the foreground game.
+        saved = self._pending_release
+        return bool(saved and saved["helper"] == helper and saved["steam"] == steam
+                    and json.loads(self.path.read_text()) == saved and _released(saved, pin))
+
     def _preflight(self, appid, allow_overlay):
         if (type(appid) is not int or not 0 < appid < 2**32 or appid in _OTHER
-                or self.path.exists() or mapping.STATE.exists()):
+                or mapping.STATE.exists() or (allow_overlay and self._owner is not None)):
             return None
         steam = _steam()
         helper = _shortcut()
-        if helper == appid or mapping.forced_profile() not in (None, 0):
+        if helper == appid or not self._available(steam, helper):
             return None
         index = _controller(appid, allow_overlay)
         if index is None or not _verify_template(helper):
@@ -205,10 +242,11 @@ class GameProfile:
                     self._template = identity
                     if (not guard() or _steam() != lease["steam"] or mapping.STATE.exists()
                             or identity != _template_id() or _shortcut() != lease["helper"]
-                            or mapping.forced_profile() not in (None, 0)
+                            or not self._available(lease["steam"], lease["helper"])
                             or mapping.active_app(lease["index"]) != appid):
                         return False
                     mapping.atomic_text(self.path, json.dumps(lease))
+                    self._pending_release = None
                     self._lease = lease
                     mapping.force(lease["helper"])
                     end = time.monotonic() + 1.25
@@ -252,25 +290,55 @@ class GameProfile:
             if not isinstance(saved, dict) or (lease is not None and saved != lease):
                 return
             if (type(saved.get("helper")) is not int or type(saved.get("index")) is not int
-                    or type(saved.get("app")) is not int or mapping.STATE.exists()
-                    or not mapping.steam_pid() or saved.get("steam") != _steam()
-                    or (lease is None and saved["helper"] != _shortcut())):
+                    or type(saved.get("app")) is not int):
                 self.path.unlink(missing_ok=True)
                 return
-            # The owner can disappear just after force() launches. Allow a
-            # late URL confirmation before dropping the pending lease.
-            end = time.monotonic() + .32
-            while not recover and mapping.forced_profile() in (None, 0) and time.monotonic() < end:
-                time.sleep(.04)
-            if (saved["steam"] == _steam() and not mapping.STATE.exists()
-                    and mapping.forced_profile() == saved["helper"]):
-                # Guide or the stock OSK may be masking the pin. Clear only
-                # our URL override. Never force Desktop or the game's AppID.
-                mapping.force(0)
-            self.path.unlink(missing_ok=True)
+            self._unpin(saved, cancelled=not recover)
         finally:
             self._owner.close()
             self._owner = None
+
+    def _unpin(self, saved, *, cancelled):
+        # Both locks stay held on the overlay worker. A cancelled acquisition
+        # can still produce a late URL pin, even if its game has lost focus.
+        started = time.monotonic()
+        wait_until = started + _UNPIN_WAIT
+        attempts = 0
+        self._pending_release = saved
+        while True:
+            if (self.path.is_symlink() or not self.path.is_file()
+                    or json.loads(self.path.read_text()) != saved):
+                return
+            if (not mapping.steam_pid() or _steam() != saved.get("steam")
+                    or mapping.STATE.exists() or _shortcut() != saved["helper"]):
+                break  # This game lease no longer owns Steam Input.
+
+            pin = mapping.forced_profile()
+            now = time.monotonic()
+            if pin == saved["helper"]:
+                # Guide and the stock OSK can mask our pin. Only clear the
+                # verified URL override, never force a particular game.
+                if not attempts or now >= wait_until:
+                    if attempts >= _UNPIN_ATTEMPTS or (attempts and now - started >= _UNPIN_RETRY_WINDOW):
+                        LOG.warning("Steam did not confirm release of the Decktil profile")
+                        return
+                    attempts += 1
+                    try:
+                        mapping.force(0)
+                    except (OSError, subprocess.SubprocessError):
+                        # Even a timed-out launcher might have delivered the URL.
+                        pass
+                    wait_until = time.monotonic() + _UNPIN_WAIT
+                    continue
+            elif pin or attempts or not cancelled or now >= wait_until:
+                if _released(saved, pin):
+                    break
+                if now >= wait_until:
+                    LOG.warning("Could not verify Steam Input selection after releasing the Decktil profile")
+                    return
+            time.sleep(.04)
+        self.path.unlink(missing_ok=True)
+        self._pending_release = None
 
     def release(self):
         """Run on exit and on startup to recover an interrupted game lease."""

@@ -88,22 +88,57 @@ def _wait_for_reports(usb, old_number):
 
 
 class TouchProbe:
-    """Keep only whether each pad reported a new contact; never keep input data."""
+    """Summarize a short read-only check without retaining positions or buttons."""
     def __init__(self):
         self.previous = None
         self.seen = 0
+        self.always_down = self.stick_touch = self.stick_deflected = 3
+        self.first_at = self.last_at = self.sequence = None
+        self.gap = False
 
     def observe(self, report):
         if len(report) != 64 or report[:4] != b"\x01\x00\x09\x40":
             return
+        now = time.monotonic()
+        sequence = struct.unpack_from("<I", report, 4)[0]
+        if self.sequence is None:
+            self.first_at = now
+        elif sequence != (self.sequence + 1) & 0xffffffff or now - self.last_at > .25:
+            self.gap = True
+        self.sequence, self.last_at = sequence, now
         contacts = (report[10] >> 3) & 3
         if self.previous is not None:
             self.seen |= contacts & ~self.previous
         self.previous = contacts
+        self.always_down &= contacts
+        # The Deck reports capacitive joystick contact separately from axes.
+        # A half-scale deflection is descriptive, not a guessed Steam dead zone.
+        self.stick_touch &= report[13] >> 6
+        for side in (0, 1):
+            x, y = struct.unpack_from("<hh", report, 48 + 4 * side)
+            if x*x + y*y < 16384**2:
+                self.stick_deflected &= ~(1 << side)
 
     def result(self):
-        return {"reports": self.previous is not None, "left": bool(self.seen & 1),
-                "right": bool(self.seen & 2)}
+        result = {"reports": self.previous is not None, "left": bool(self.seen & 1),
+                  "right": bool(self.seen & 2)}
+        if self.previous is None or self.seen == 3:
+            return result
+        if self.gap:
+            result["interrupted"] = True
+        elif self.last_at - self.first_at >= 2:
+            for bit, side in ((1, "left"), (2, "right")):
+                if self.seen & bit:
+                    continue
+                if self.always_down & bit:
+                    result[side + "_hint"] = "held"
+                elif self.stick_touch & bit:
+                    result[side + "_hint"] = "stick_touch"
+                elif self.stick_deflected & bit:
+                    result[side + "_hint"] = "stick_deflected"
+                else:
+                    result[side + "_hint"] = "no_contact"
+        return result
 
 
 def _open_probe():
